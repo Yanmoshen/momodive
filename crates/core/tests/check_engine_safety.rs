@@ -239,6 +239,25 @@ fn a_stop_from_another_thread_ends_a_long_wait_soon_and_lets_go() {
 }
 
 #[test]
+fn a_stopped_batch_returns_without_waiting_for_the_window_to_settle() {
+    let (mut engine, _f) = bench();
+    // A window that never stops changing would keep a settle going this long.
+    engine.set_settle(Duration::from_millis(1500), Duration::from_millis(1500));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let start = Instant::now();
+    let r = act(&mut engine, &["wait 5000", "press a"], Mode::Background, &cancel).unwrap();
+    stopper.join().unwrap();
+    assert!(start.elapsed() < Duration::from_millis(600), "took {:?}", start.elapsed());
+    assert_eq!(r.results[0].outcome, Err("stopped".into()));
+    assert!(r.after.is_ok(), "the window is still shown: {:?}", r.after.err());
+}
+
+#[test]
 fn dropping_the_engine_lets_go_of_everything() {
     let (mut engine, f) = bench();
     let cancel = AtomicBool::new(false);

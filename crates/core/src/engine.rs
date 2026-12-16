@@ -334,10 +334,17 @@ impl Engine {
                 break;
             }
         }
+        // Stopped: look once, without waiting for the window to settle.
+        let stopped = req.cancel.load(Ordering::SeqCst) || self.arbiter.kill.stopped();
+        let after = if stopped {
+            self.capture_once(batch.target)
+        } else {
+            self.settled(&batch)
+        };
         Ok(ActReport {
             skipped: parsed.len() - results.len(),
             results,
-            after: self.settled(&batch),
+            after,
         })
     }
 
