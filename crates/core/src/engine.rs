@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 use crate::backend::{AxAction, Backends, Frame};
 use crate::gate::guard::{Approver, Guard};
 use crate::lines::{self, Line};
+use crate::model::Space;
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, Table, Target, View, WindowInfo};
+use crate::privacy::{self, MAX_LISTED, Table, Target, View, WindowInfo};
 use crate::safety::{Decision, InputArbiter};
 use crate::types::{AxElement, Mode, quote};
 
@@ -52,6 +53,53 @@ pub struct Observation {
     /// Password fields on screen (not listed).
     pub password_fields: usize,
     pub note: Option<String>,
+}
+
+/// Characters of a name or value in a list.
+const LISTED_CHARS: usize = 60;
+
+impl Observation {
+    /// `#2 button "Search" @734,144` for the first elements, with the centre
+    /// in `space`, and how many are not listed. App text is untrusted.
+    pub fn element_lines(&self, space: Space) -> (Vec<String>, usize) {
+        let line = |e: &AxElement| {
+            let (mut cx, mut cy) = (e.x + e.w / 2, e.y + e.h / 2);
+            if space == Space::Norm1000 {
+                cx = cx * 1000 / i64::from(self.width.max(1));
+                cy = cy * 1000 / i64::from(self.height.max(1));
+            }
+            let mut s = format!("#{} {}", e.n, named(e));
+            if !e.enabled {
+                s += " (disabled)";
+            }
+            if e.dialog.is_some() {
+                s += " (in open dialog)";
+            }
+            format!("{s} @{cx},{cy}")
+        };
+        let lines = self.elements.iter().take(MAX_LISTED).map(line).collect();
+        (lines, self.elements.len().saturating_sub(MAX_LISTED))
+    }
+
+    /// Names and values in one line, for a yes-or-no question about them.
+    pub fn state_text(&self) -> String {
+        let said = |e: &&AxElement| !e.name().is_empty() || e.value.as_deref().is_some_and(|v| !v.is_empty());
+        let parts: Vec<String> = self.elements.iter().take(40).filter(said).map(named).collect();
+        parts.join("; ")
+    }
+}
+
+/// `field "Name" = "Ada"`
+fn named(e: &AxElement) -> String {
+    let mut s = e.role.clone();
+    let name = e.name();
+    if !name.is_empty() {
+        s += &format!(" {}", quote(name, LISTED_CHARS));
+    }
+    if let Some(value) = e.value.as_deref().filter(|v| !v.is_empty() && *v != name) {
+        s += &format!(" = {}", quote(value, LISTED_CHARS));
+    }
+    s
 }
 
 struct Seen {

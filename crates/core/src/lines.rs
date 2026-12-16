@@ -108,14 +108,14 @@ impl Line {
 }
 
 /// Arguments, separated by spaces or commas.
-fn tokens(rest: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn tokens(rest: &str) -> impl Iterator<Item = &str> {
     rest.split(|c: char| c.is_whitespace() || c == ',')
         .filter(|t| !t.is_empty())
 }
 
 /// A whole or decimal number in the i32 range, rounded half to even like the
 /// Python and Swift parsers. No exponents.
-fn int(tok: Option<&str>) -> Result<i64, String> {
+pub(crate) fn int(tok: Option<&str>) -> Result<i64, String> {
     let t = tok.ok_or("missing number")?;
     let unsigned = t.strip_prefix('-').unwrap_or(t);
     let (whole, part) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
@@ -154,7 +154,7 @@ fn is_quoted(s: &str) -> bool {
 /// The text of a line: quoted (`"` or `'`, with `\\ \" \' \n \t` escapes) or as
 /// written. An unknown escape stays as it is, so the client types exactly the
 /// text the brain checked.
-fn unquote(s: &str) -> Result<String, String> {
+pub(crate) fn unquote(s: &str) -> Result<String, String> {
     let s = s.trim();
     let Some(quote) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
         return Ok(s.into());

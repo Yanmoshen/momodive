@@ -9,6 +9,7 @@
 //! <https://github.com/walidboulanouar/freefall>.
 
 pub mod backend;
+pub mod brain;
 pub mod engine;
 pub mod fakes;
 pub mod gate;
