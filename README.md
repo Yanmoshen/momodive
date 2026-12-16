@@ -5,6 +5,8 @@
 > **状态：开发中，代码写完但还没有运行过。** 目前只保证能编译，没有跑过测试，也没有连过真实的窗口、Codex、Claude Code 或模型。接口随时会变。
 >
 > **危险操作目前不会被拦截。** 见[安全](#安全)。
+>
+> 前台模式默认关闭，打开后会接管鼠标和键盘；原型不拦截危险操作；没有测试过。
 
 momodive is an MCP server, in Rust, that lets Codex and Claude Code see and operate Windows apps in the background. It is a work in progress: everything below compiles, but nothing has been run or tested yet, and **dangerous actions are not blocked or confirmed**. Build it with `cargo build --release`, then add it with `claude mcp add` or `codex mcp add` as shown below.
 
@@ -30,7 +32,7 @@ momodive is an MCP server, in Rust, that lets Codex and Claude Code see and oper
 | `set_mode` | 切换后台、前台（真实鼠标键盘）和演练模式 |
 | `resume` | 你连按两次 Esc 停止后，同意继续时用 |
 
-默认在后台操作，不动你的鼠标和键盘。后台模式用不了 Ctrl、Alt、Shift、Win 组合键。操作过程中连按两次 Esc 会停止。
+默认在后台操作，不动你的鼠标和键盘。后台模式用不了 Ctrl、Alt、Shift、Win 组合键。前台模式要先在设置里打开 `real_input` 才能用，打开后会接管鼠标和键盘，你一动鼠标或键盘它就暂停。操作过程中连按两次 Esc 会停止；Esc 监听启动不了时什么都不会执行。
 
 ## 安装
 
@@ -56,11 +58,11 @@ codex mcp add momodive -- "$PWD\target\release\momodive.exe"
 | 名称 | 含义 |
 |---|---|
 | `models.planner` | 看截图、决定下一步的模型，要能看图 |
-| `models.decider` | 判断任务有没有完成的模型，可以不设 |
+| `models.decider` | 判断任务有没有完成的模型，可以不设，不设时用规划模型 |
 | `base_url`、`model` | OpenAI 兼容接口的地址和模型名 |
 | `api_key_env` | 存放 key 的环境变量名 |
 | `api_key` | 直接写 key，只能写在你自己的设置文件里 |
-| `real_input` | 是否允许使用真实的鼠标和键盘，默认不允许 |
+| `real_input` | 是否允许前台模式（真实的鼠标和键盘），默认不允许 |
 
 也可以用环境变量，它们比设置文件优先：`MOMODIVE_PLANNER_BASE_URL`、`MOMODIVE_PLANNER_MODEL`、`MOMODIVE_PLANNER_API_KEY`，以及把 `PLANNER` 换成 `DECIDER` 的三个。
 
@@ -82,7 +84,9 @@ env_vars = ["OPENROUTER_API_KEY"]
 
 | 目录 | 内容 |
 |---|---|
-| `crates/core` | 核心：命令解析、执行、规划循环、模型接口，不直接调用系统。`service.rs` 是给 MCP 和桌面应用共用的入口 |
+| `crates/core` | 核心：执行、规划循环、模型接口，不直接调用系统。`service.rs` 是给 MCP 和桌面应用共用的入口 |
+| `crates/lines` | Freefall 的命令行解析器，规划模型写的每一行都由它解析 |
+| `crates/pycompat` | Freefall 用来让 Rust 和 Python 结果一致的辅助代码 |
 | `crates/windows` | Windows 部分：截图、界面元素读取、后台和真实输入、网络请求 |
 | `crates/mcp` | MCP 服务，程序名 `momodive` |
 
@@ -105,4 +109,4 @@ env_vars = ["OPENROUTER_API_KEY"]
 
 ## 来源和许可
 
-momodive 由 [Freefall](https://github.com/walidboulanouar/freefall) 的 Rust 代码改造而来，是独立项目，和 Freefall 官方无关。两者都使用 MIT 许可，见 [LICENSE](LICENSE)。
+momodive 由 [Freefall](https://github.com/walidboulanouar/freefall) 的 Rust 代码改造而来，是独立项目，和 Freefall 官方无关。`crates/lines` 和 `crates/pycompat` 基本是 Freefall 的原样代码，规划循环、提示词和完成判断是照它的 Python 代码翻译的。两者都使用 MIT 许可，见 [LICENSE](LICENSE)。
