@@ -733,7 +733,13 @@ impl Brain<'_> {
             return Err(end);
         }
         self.note_progress(&format!("{written} failed: {e}"));
-        self.confirmed.push(format!("{written} (error: {e})"));
+        // `click 1 2 (denied: dangerous shell text)`, as Freefall's brain
+        // records a line its gate stopped.
+        if e.starts_with("denied: ") {
+            self.confirmed.push(format!("{written} ({e})"));
+        } else {
+            self.confirmed.push(format!("{written} (error: {e})"));
+        }
         self.feedback.push(format!("{written} failed: {e}"));
         turn.mutated |= mutating;
         // A previous line may have worked; its screen cannot verify the

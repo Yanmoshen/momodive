@@ -20,7 +20,7 @@ use momodive_core::model::Http;
 use momodive_core::model::config::Url;
 use momodive_core::plan::PlannedEvent;
 use momodive_core::privacy::{AxNode, Target};
-use momodive_core::{Engine, Mode, Service, TaskStatus};
+use momodive_core::{Answer, Ask, Engine, Mode, Service, TaskStatus};
 
 const KEY: &str = "fake-key-0123456789abcdef";
 
@@ -448,7 +448,6 @@ fn a_cancel_flag_set_before_the_call_refuses_it() {
 // service runs with `Engine::gate` unset.
 
 #[test]
-#[ignore = "bug: Service runs lines without the safety gate; a dangerous shell command typed into a terminal is not denied"]
 fn a_dangerous_command_typed_into_a_terminal_is_denied() {
     let _env = serial();
     let b = bench_with(Reply::Done, |s| s.windows[0].terminal = true);
@@ -463,7 +462,6 @@ fn a_dangerous_command_typed_into_a_terminal_is_denied() {
 }
 
 #[test]
-#[ignore = "bug: Service runs lines without the safety gate; typing into a password field is not refused"]
 fn typing_into_a_password_field_is_refused() {
     let _env = serial();
     let b = bench(Reply::Done);
@@ -476,11 +474,50 @@ fn typing_into_a_password_field_is_refused() {
 }
 
 #[test]
-#[ignore = "bug: Service runs lines without the safety gate; the window the agent itself runs in is acted on without asking"]
 fn the_window_hosting_the_agent_is_not_acted_on_without_asking() {
     let _env = serial();
     let b = bench_with(Reply::Done, |s| s.windows[0].hosts_agent = true);
     let seen = b.service.observe(WINDOW).unwrap();
     let r = b.service.act(seen.id, lines(&["press #2"]), None, &no_cancel());
     assert!(!r.is_ok_and(|r| r.ok()), "acted in the agent's own window");
+}
+
+#[test]
+fn a_line_the_gate_stops_runs_only_on_the_users_yes() {
+    let _env = serial();
+    let b = bench_with(Reply::Done, |s| s.windows[0].hosts_agent = true);
+    let seen = b.service.observe(WINDOW).unwrap();
+    // Nobody to ask: denied, in Freefall's words, and nothing runs.
+    let e = b
+        .service
+        .act(seen.id, lines(&["press #2"]), None, &no_cancel())
+        .unwrap_err();
+    assert!(e.starts_with("denied: ") && e.ends_with(" (not confirmed)"), "{e}");
+
+    let asked: Arc<Mutex<Vec<Ask>>> = Arc::default();
+    let log = asked.clone();
+    b.service.set_confirm(Some(Arc::new(move |ask: &Ask| {
+        log.lock().unwrap().push(ask.clone());
+        Answer::Yes
+    })));
+    let seen = b.service.observe(WINDOW).unwrap();
+    let r = b
+        .service
+        .act(seen.id, lines(&["press #2"]), None, &no_cancel())
+        .unwrap();
+    assert!(r.ok(), "{:?}", r.results);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+
+    // A deny rule holds whatever the user would say.
+    let seen = b.service.observe(WINDOW).unwrap();
+    let r = b
+        .service
+        .act(
+            seen.id,
+            lines(&["click 60 35", "type \"rm -rf /\""]),
+            None,
+            &no_cancel(),
+        )
+        .unwrap();
+    assert_eq!(r.results[1].outcome, Err("denied: dangerous shell text".into()));
 }

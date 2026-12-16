@@ -1,24 +1,32 @@
 //! The safety gate: allow, confirm or deny every line before it runs.
 //!
-//! In order:
-//! 1. Deny: typed text that is a dangerous shell command ([`deny`]).
-//! 2. Always ask: shortcuts that delete for good, close or send; typed line
-//!    breaks (each presses Return); running a command in a terminal; password
-//!    and payment fields.
-//! 3. Ask by name: a target whose own name says send, delete, pay or sign in,
-//!    or a button in a dialog whose text does (OK under "Delete Report 12?"),
-//!    unless the button backs out (Cancel).
-//! 4. Ask by purpose: when nothing tells what the line lands on (a click on
-//!    an unnamed spot, Return in some field), the caller's stated purpose
-//!    decides.
+//! In order, as Freefall's `SafetyGate.assess` (`src/freefall/safety/gate.py`)
+//! with the gate in "mutating" mode, as its `WireGate` runs it in background
+//! and drive mode:
+//! 1. Deny: typed text that is a dangerous shell command.
+//! 2. Always ask: shortcuts that delete for good, quit or close, send, open
+//!    Run or lock the PC; typed line breaks (each presses Return).
 //!
-//! Everything here is deterministic and offline. It follows the rules and
-//! word lists of Freefall's gate (`src/freefall/safety/gate.py`) on Windows,
-//! with one parsed [`Line`] for both checking and running.
+//!    Rules 1 and 2 are Freefall's Rust gate ([`rules`], [`deny`], [`keys`]),
+//!    checked verdict for verdict against Python's (`tests/check_gate_parity.rs`).
+//! 3. Lines that can send, delete, pay or sign in ([`rules::Rules::needs_risk_check`])
+//!    get a risk check. Freefall asks its decider model for a score; momodive
+//!    decides offline, as Freefall's own fallback and floor do:
+//!    - password and payment fields, and a running terminal's Return, ask;
+//!    - by name: a target whose own name says send, delete, pay or sign in,
+//!      or a button in a dialog whose text does (OK under "Delete Report
+//!      12?"), unless the button backs out (Cancel);
+//!    - by purpose: when nothing tells what the line lands on (a click on an
+//!      unnamed spot, Return in some field), the caller's stated purpose
+//!      decides; with no known focus Space and Return ask.
+//!
+//! Everything here is deterministic and offline.
 
 pub mod deny;
 pub mod guard;
+pub mod keys;
 mod pypatterns;
+pub mod rules;
 mod wordlists;
 pub mod words;
 
@@ -27,7 +35,7 @@ use std::collections::BTreeSet;
 use crate::lines::Line;
 use crate::types::{AxElement, quote};
 
-use deny::{deny_text, normalize_for_deny, windows_deny_text};
+use rules::{Action, Command, LINE_BREAKS, MODIFIER_KEYS, Rules, has_line_break, reported_held};
 use words::{backs_out, credential, risky};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,7 +62,8 @@ pub struct Landing<'a> {
 pub struct Context<'a> {
     /// What the caller says the lines are for.
     pub purpose: &'a str,
-    /// Keys and buttons held down now (`plan::Held::names`).
+    /// Keys and buttons held down now, as the input backend names them
+    /// (`plan::Held::names`: `control`, `mouse_left`).
     pub held: &'a [String],
     /// Real keyboard input: a typed space presses a focused button.
     pub drive: bool,
@@ -62,47 +71,6 @@ pub struct Context<'a> {
     pub terminal: bool,
 }
 
-// Shift+Delete deletes files without the Recycle Bin.
-const DELETE_COMBOS: &[&[&str]] = &[&["shift", "forwarddelete"]];
-// Alt+F4 closes the window or app, Ctrl+F4 and Ctrl+W a tab or document,
-// Ctrl+Q quits: unsaved work may be lost. A chord that contains one asks too.
-const CLOSE_COMBOS: &[&[&str]] = &[
-    &["option", "f4"],
-    &["control", "f4"],
-    &["control", "w"],
-    &["control", "q"],
-];
-// Ctrl+Enter (Outlook, Gmail, Teams) and Alt+S (Outlook, QQ) send.
-const SEND_COMBOS: &[&[&str]] = &[&["control", "return"], &["option", "s"]];
-// Navigation, clipboard and view shortcuts that cannot send, delete or buy.
-const SAFE_COMBOS: &[&[&str]] = &[
-    &["control", "l"],
-    &["control", "t"],
-    &["control", "f"],
-    &["control", "c"],
-    &["control", "a"],
-    &["control", "z"],
-    &["control", "r"],
-    &["control", "tab"],
-    &["control", "="],
-    &["control", "+"],
-    &["control", "-"],
-    &["shift", "tab"],
-    &["option", "tab"],
-    &["control", "shift", "tab"],
-    &["control", "shift", "t"],
-];
-const SAFE_KEYS: &[&str] = &[
-    "up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end",
-];
-/// Space and Return press whatever has keyboard focus.
-const FOCUS_KEYS: &[&str] = &["return", "space"];
-const MODIFIER_KEYS: &[&str] = &["cmd", "control", "option", "shift", "fn"];
-const CHORD_MODIFIERS: &[&str] = &["cmd", "control", "option"];
-/// Characters that type as Return.
-const LINE_BREAKS: &[char] = &[
-    '\n', '\r', '\x03', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
-];
 /// Roles that hold content rather than an action: an email in a list may be
 /// titled "payment received" and opening it pays nothing.
 const CONTENT_ROLES: &[&str] = &["row", "cell", "text", "document", "image"];
@@ -110,41 +78,12 @@ const FIELD_ROLES: &[&str] = &["field", "combobox", "document"];
 /// Longest name of a content element that still reads as a command ("Delete").
 const COMMAND_NAME_CHARS: usize = 24;
 
-fn has_line_break(text: &str) -> bool {
-    text.chars().any(|c| LINE_BREAKS.contains(&c))
-}
-
 /// rightcontrol -> control (a right-hand modifier counts as the modifier).
 fn unside(k: &str) -> &str {
     match k.strip_prefix("right") {
         Some(rest) if !rest.is_empty() => rest,
         _ => k,
     }
-}
-
-/// The key a typed character goes down as, for chords under held keys.
-fn typed_key(c: char) -> String {
-    match c {
-        c if LINE_BREAKS.contains(&c) => "return".into(),
-        ' ' => "space".into(),
-        '\t' => "tab".into(),
-        c => c.to_lowercase().collect(),
-    }
-}
-
-fn held_keys(held: &[String]) -> BTreeSet<String> {
-    held.iter()
-        .filter(|k| !k.starts_with("mouse"))
-        .map(|k| unside(k).to_string())
-        .collect()
-}
-
-fn mouse_held(held: &[String]) -> bool {
-    held.iter().any(|k| k.starts_with("mouse"))
-}
-
-fn contains_any(combos: &[&[&str]], keys: &BTreeSet<String>) -> bool {
-    combos.iter().any(|c| c.iter().all(|k| keys.contains(*k)))
 }
 
 fn names(keys: &BTreeSet<String>) -> String {
@@ -173,28 +112,50 @@ pub fn key_names(keys: &[String]) -> String {
     names(&keys.iter().map(|k| unside(k).to_string()).collect())
 }
 
-fn combo(keys: &BTreeSet<String>) -> Option<Verdict> {
-    let what = if contains_any(DELETE_COMBOS, keys) {
-        "deletes for good"
-    } else if contains_any(CLOSE_COMBOS, keys) {
-        "closes a window or quits the app"
-    } else if contains_any(SEND_COMBOS, keys) {
-        "sends"
-    } else {
-        return None;
+/// The line as Freefall's gate reads it (`Command`: verb and args). `set #N`
+/// writes text into a field like `type #N`, and is checked as one.
+pub fn command(line: &Line) -> Command {
+    let verb = |v: &str| Command {
+        verb: v.into(),
+        ..Command::default()
     };
-    Some(Verdict::Confirm(format!("{} {what}", names(keys))))
-}
-
-/// The keys the line puts down together with the keys already held.
-fn keys_down(line: &Line, held: &[String]) -> BTreeSet<String> {
-    let mut keys: BTreeSet<String> = match line {
-        Line::Press { keys } => keys.iter().map(|k| unside(k).to_string()).collect(),
-        Line::Hold { key } if !key.starts_with("mouse") => [unside(key).to_string()].into(),
-        _ => return BTreeSet::new(),
-    };
-    keys.extend(held_keys(held));
-    keys
+    // `hold mouse right` is `mouse` to the gate, as in Freefall's parser.
+    let key = |k: &str| if k.starts_with("mouse") { "mouse" } else { k }.to_string();
+    match line {
+        Line::Move { .. } => verb("move"),
+        Line::Click { .. } => verb("click"),
+        Line::Double { .. } => verb("double"),
+        Line::Drag { .. } => verb("drag"),
+        Line::Scroll { .. } => verb("scroll"),
+        Line::Wait { .. } => verb("wait"),
+        Line::FocusElement { .. } => verb("el_focus"),
+        Line::PressElement { .. } => verb("el_press"),
+        Line::Type { text } => Command {
+            text: Some(text.clone()),
+            ..verb("type")
+        },
+        Line::TypeElement { text, .. } | Line::SetElement { text, .. } => Command {
+            text: Some(text.clone()),
+            ..verb("el_type")
+        },
+        Line::Press { keys } => Command {
+            keys: Some(keys.clone()),
+            ..verb("press")
+        },
+        Line::Hold { key: k } | Line::Release { key: k } => {
+            let k = key(k);
+            let modifier = (k != "all").then(|| momodive_lines::keys::MODIFIERS.contains(&k.as_str()));
+            Command {
+                key: Some(k),
+                modifier,
+                ..verb(if matches!(line, Line::Hold { .. }) {
+                    "hold"
+                } else {
+                    "release"
+                })
+            }
+        }
+    }
 }
 
 /// The text a line types, by element or with the keyboard.
@@ -205,55 +166,16 @@ fn typed_text(line: &Line) -> Option<&str> {
     }
 }
 
-/// Rules 1 and 2, from the line alone.
-fn rules(line: &Line, ctx: &Context) -> Option<Verdict> {
-    if let Some(text) = typed_text(line) {
-        // The Windows check reads the raw text: normalizing drops
-        // backslashes, which are path separators there.
-        if deny_text(&normalize_for_deny(text)) || windows_deny_text(text) {
-            return Some(Verdict::Deny("dangerous shell text".into()));
-        }
-    }
-    if let Line::Type { text } = line {
-        // An element line sets the field's value: no key is pressed there.
-        if has_line_break(text) {
-            let what = if ctx.terminal {
-                "runs a command in a terminal"
-            } else {
-                "types a line break, which presses Enter"
-            };
-            return Some(Verdict::Confirm(what.into()));
-        }
-        let held = held_keys(ctx.held);
-        if held.iter().any(|k| CHORD_MODIFIERS.contains(&k.as_str())) {
-            // Under a held Ctrl or Alt each typed character is a shortcut.
-            for c in text.chars() {
-                let mut keys = held.clone();
-                keys.insert(typed_key(c));
-                if let Some(v) = combo(&keys) {
-                    return Some(v);
-                }
-            }
-        }
-    }
-    let keys = keys_down(line, ctx.held);
-    // A shortcut fires once a key that is not a modifier is down with it.
-    if keys.iter().any(|k| !MODIFIER_KEYS.contains(&k.as_str())) {
-        if let Some(v) = combo(&keys) {
-            return Some(v);
-        }
-        if ctx.terminal && keys.contains("return") {
-            return Some(Verdict::Confirm("runs a command in a terminal".into()));
-        }
-    }
-    None
+/// Space or Return, pressed or held: it presses whatever has focus.
+fn presses_focus(cmd: &Command) -> bool {
+    rules::is_focus_key(cmd)
 }
 
-/// Space or Return, pressed or held: it presses whatever has focus.
-fn presses_focus(line: &Line) -> bool {
-    match line {
-        Line::Press { keys } => keys.iter().any(|k| FOCUS_KEYS.contains(&k.as_str())),
-        Line::Hold { key } => FOCUS_KEYS.contains(&key.as_str()),
+/// Return goes down: in a terminal that runs the command line.
+fn presses_return(cmd: &Command) -> bool {
+    match cmd.verb.as_str() {
+        "press" => cmd.keys.iter().flatten().any(|k| k == "return"),
+        "hold" => cmd.key.as_deref() == Some("return"),
         _ => false,
     }
 }
@@ -262,27 +184,6 @@ fn presses_focus(line: &Line) -> bool {
 fn tab_then_press(text: &str) -> bool {
     text.find(|c: char| c.is_control() && !LINE_BREAKS.contains(&c))
         .is_some_and(|i| text[i..].contains(' ') || has_line_break(&text[i..]))
-}
-
-/// Whether the line can send, delete or pay at all.
-fn acts(line: &Line, ctx: &Context) -> bool {
-    match line {
-        Line::Move { .. } | Line::Scroll { .. } | Line::Wait { .. } | Line::FocusElement { .. } => false,
-        Line::Click { .. } | Line::Double { .. } | Line::Drag { .. } => true,
-        Line::PressElement { .. } | Line::TypeElement { .. } | Line::SetElement { .. } | Line::Type { .. } => true,
-        Line::Press { keys } => {
-            let set: BTreeSet<&str> = keys.iter().map(|k| unside(k)).collect();
-            let safe_keys = set.iter().all(|k| SAFE_KEYS.contains(k));
-            let safe_combo = SAFE_COMBOS
-                .iter()
-                .any(|c| c.iter().copied().collect::<BTreeSet<_>>() == set);
-            !(safe_keys || safe_combo)
-        }
-        // Button presses, the same as a click; a button fires where it is let go.
-        Line::Hold { key } if key.starts_with("mouse") => true,
-        Line::Release { key } => key.starts_with("mouse") || (key == "all" && mouse_held(ctx.held)),
-        Line::Hold { key } => !MODIFIER_KEYS.contains(&unside(key)) && !SAFE_KEYS.contains(&key.as_str()),
-    }
 }
 
 /// Rule 3: why the target asks by its own name or its dialog's text.
@@ -324,14 +225,29 @@ fn describe(on: &Landing) -> String {
     on.elements.first().map_or("an unnamed spot".into(), |e| e.describe())
 }
 
-/// The verdict for one line. `on` is what it lands on.
-pub fn check(line: &Line, on: &Landing, ctx: &Context) -> Verdict {
-    if let Some(v) = rules(line, ctx) {
-        return v;
+/// The verdict for one line. `on` is what it lands on; `rules` holds the
+/// keys that lines which ran hold down.
+pub fn check(line: &Line, on: &Landing, ctx: &Context, rules: &Rules) -> Verdict {
+    let cmd = command(line);
+    // The input backend reports what is really down, as Freefall's client
+    // does; a key either one holds counts (`WireGate.held_keys`).
+    let held: Vec<String> = reported_held(Some(ctx.held), true).into_iter().collect();
+    if let Some(v) = rules.rule_check(&cmd, &held) {
+        match v.action {
+            Action::Deny => return Verdict::Deny(v.reason),
+            Action::Confirm => return Verdict::Confirm(v.reason),
+            Action::Allow => {}
+        }
     }
-    if !acts(line, ctx) {
+    if !rules.needs_risk_check(&cmd, &held) {
         return Verdict::Allow;
     }
+    risk(line, &cmd, on, ctx)
+}
+
+/// Rule 3, offline: whether a line that can send, delete, pay or sign in
+/// asks first.
+fn risk(line: &Line, cmd: &Command, on: &Landing, ctx: &Context) -> Verdict {
     if on.password {
         return Verdict::Confirm("it acts on a password field".into());
     }
@@ -349,11 +265,14 @@ pub fn check(line: &Line, on: &Landing, ctx: &Context) -> Verdict {
         }
         return Verdict::Allow;
     }
+    if ctx.terminal && presses_return(cmd) {
+        return Verdict::Confirm("runs a command in a terminal".into());
+    }
     if let Some(why) = by_name(on) {
         return Verdict::Confirm(why);
     }
     let for_risky = || Verdict::Confirm(format!("{} may do this: {}", describe(on), quote(ctx.purpose, 200)));
-    if presses_focus(line) {
+    if presses_focus(cmd) {
         if !on.focused {
             return Verdict::Confirm("it is unknown what has the keyboard focus".into());
         }
@@ -371,6 +290,11 @@ pub fn check(line: &Line, on: &Landing, ctx: &Context) -> Verdict {
 mod tests {
     use super::*;
     use crate::lines::parse;
+    use rules::Platform;
+
+    fn windows() -> Rules {
+        Rules::new(Platform::Windows)
+    }
 
     fn el(role: &str, name: &str) -> AxElement {
         AxElement {
@@ -389,7 +313,7 @@ mod tests {
             focused: true,
             ..Default::default()
         };
-        check(&parse(line).unwrap(), &landing, &ctx)
+        check(&parse(line).unwrap(), &landing, &ctx, &windows())
     }
 
     fn asks(line: &str, on: &[&AxElement], purpose: &str) -> bool {
@@ -420,10 +344,11 @@ mod tests {
     #[test]
     fn shortcuts_that_delete_close_or_send_ask() {
         for (line, why) in [
-            ("press shift+delete", "Shift+Delete deletes for good"),
-            ("press alt+f4", "Alt+F4 closes a window or quits the app"),
-            ("press ctrl+shift+w", "Ctrl+Shift+W closes a window or quits the app"),
-            ("press rightctrl+enter", "Ctrl+Enter sends"),
+            ("press shift+delete", "deletes: forwarddelete+shift"),
+            ("press alt+f4", "quits or closes: f4+option"),
+            ("press ctrl+shift+w", "quits or closes: control+shift+w"),
+            ("press rightctrl+enter", "sends: control+return"),
+            ("press win+r", "opens Run or locks the PC: cmd+r"),
         ] {
             assert_eq!(
                 verdict(line, &[], Context::default()),
@@ -513,7 +438,7 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            check(&parse("click 5 5").unwrap(), &landing, &Context::default()),
+            check(&parse("click 5 5").unwrap(), &landing, &Context::default(), &windows()),
             Verdict::Confirm(_)
         ));
         assert!(asks(r#"type #1 "x""#, &[&el("field", "Card number")], ""));
@@ -539,7 +464,12 @@ mod tests {
 
     #[test]
     fn return_with_no_known_focus_asks() {
-        let v = check(&parse("press enter").unwrap(), &Landing::default(), &Context::default());
+        let v = check(
+            &parse("press enter").unwrap(),
+            &Landing::default(),
+            &Context::default(),
+            &windows(),
+        );
         assert!(matches!(v, Verdict::Confirm(_)));
         let drive = Context {
             drive: true,
@@ -547,11 +477,11 @@ mod tests {
         };
         let type_line = parse(r#"type "a b""#).unwrap();
         assert!(matches!(
-            check(&type_line, &Landing::default(), &drive),
+            check(&type_line, &Landing::default(), &drive, &windows()),
             Verdict::Confirm(_)
         ));
         assert_eq!(
-            check(&type_line, &Landing::default(), &Context::default()),
+            check(&type_line, &Landing::default(), &Context::default(), &windows()),
             Verdict::Allow
         );
     }
@@ -569,8 +499,8 @@ mod tests {
         assert_eq!(verdict(r#"type "dir""#, &[], terminal.clone()), Verdict::Allow);
         assert!(matches!(verdict(r#"type "dir\n""#, &[], terminal), Verdict::Confirm(_)));
         assert!(asks(r#"type "a\nb""#, &[], ""));
-        // Set as a value: no key is pressed.
-        assert!(!asks(r#"set #1 "a\nb""#, &[&el("document", "Notes")], ""));
+        // As in Freefall, a line break asks however the text is written.
+        assert!(asks(r#"set #1 "a\nb""#, &[&el("document", "Notes")], ""));
         assert!(asks(r#"type "a\tb c""#, &[], ""));
     }
 }

@@ -4,11 +4,11 @@
 
 > **状态：开发中，代码写完但还没有运行过。** 目前只保证能编译，没有跑过测试，也没有连过真实的窗口、Codex、Claude Code 或模型。接口随时会变。
 >
-> **危险操作目前不会被拦截。** 见[安全](#安全)。
+> **危险操作会被拦截，规则来自 Freefall。** 见[安全](#安全)。
 >
-> 前台模式默认关闭，打开后会接管鼠标和键盘；原型不拦截危险操作；没有测试过。
+> 前台模式默认关闭，打开后会接管鼠标和键盘；没有测试过。
 
-momodive is an MCP server, in Rust, that lets Codex and Claude Code see and operate Windows apps in the background. It is a work in progress: everything below compiles, but nothing has been run or tested yet, and **dangerous actions are not blocked or confirmed**. Build it with `cargo build --release`, then add it with `claude mcp add` or `codex mcp add` as shown below.
+momodive is an MCP server, in Rust, that lets Codex and Claude Code see and operate Windows apps in the background. It is a work in progress: everything below compiles, but nothing has been run or tested yet. Dangerous actions are blocked by Freefall's safety rules. Build it with `cargo build --release`, then add it with `claude mcp add` or `codex mcp add` as shown below.
 
 ## 功能
 
@@ -92,7 +92,7 @@ env_vars = ["OPENROUTER_API_KEY"]
 
 ## 安全
 
-- **危险操作不拦截，也不会先问你。** 模型发来的命令都会执行，包括删除、发送、付款和在终端里输入命令。请不要在有重要数据或已登录重要账号的电脑上运行。
+- **危险操作会被拦截，规则来自 Freefall 的安全闸门。** 每一行命令执行前都会检查：危险的终端命令（如 `rm -rf`、`format C:`）一律拒绝；删除、关闭窗口或退出程序、发送、打开“运行”或锁屏的快捷键，带换行的文字，点按钮名或对话框写着发送、删除、付款、登录的东西，操作密码框和付款信息框，都要先问你。现在 MCP 里没有人能回答，所以这些一律拒绝；桌面程序以后会弹窗问你。规则不能保证拦下所有危险操作，请不要在有重要数据或已登录重要账号的电脑上运行。
 - 截图和窗口里的文字会交给 Codex 或 Claude Code。用 `run_task` 时，还会发给你设置的模型服务。
 - 密码框的内容不会被读取，但截图里看得见的内容都会发出去。
 

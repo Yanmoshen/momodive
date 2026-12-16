@@ -173,7 +173,8 @@ pub struct Engine {
     released: Vec<String>,
     /// The user allowed real mouse and keyboard input ([`Mode::Drive`]).
     pub real_input: bool,
-    /// The check for dangerous lines. `None`: every line runs.
+    /// The check for dangerous lines (Freefall's safety gate), on from the
+    /// start. `None`: every line runs, for tests of what lies below it.
     pub gate: Option<Guard>,
 }
 
@@ -189,7 +190,7 @@ impl Engine {
             settle: (SETTLE_MIN, SETTLE_MAX),
             released: Vec::new(),
             real_input: false,
-            gate: None,
+            gate: Some(Guard::default()),
         }
     }
 

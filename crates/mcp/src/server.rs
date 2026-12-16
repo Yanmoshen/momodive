@@ -28,6 +28,10 @@ use crate::tools::{self, WAIT_DEFAULT, WAIT_MAX};
 const STEPS: usize = 40;
 
 type Contents = Vec<ContentBlock>;
+
+/// After a line the safety gate stopped: it would be stopped again.
+const DENIED: &str = "The safety checks stopped a line; it did not run, and sending it again is denied again. \
+                      Do the step another way, or leave it to the user.";
 /// An error goes to the model, so it says what to do.
 type ToolResult = Result<Contents, String>;
 
@@ -285,6 +289,13 @@ impl Server {
             .collect();
         if report.skipped > 0 {
             lines.push(format!("{} more not run", report.skipped));
+        }
+        if report
+            .results
+            .iter()
+            .any(|r| r.outcome.as_ref().is_err_and(|e| e.starts_with("denied: ")))
+        {
+            lines.push(DENIED.into());
         }
         let mut content = text(&lines.join("\n"));
         content.extend(match &report.after {

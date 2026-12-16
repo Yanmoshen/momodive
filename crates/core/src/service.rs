@@ -17,7 +17,7 @@ use crate::acting;
 use crate::backend::Frame;
 use crate::brain::{self, Models, Outcome, Status};
 use crate::engine::{ActReport, ActRequest, Engine, Observation, REAL_INPUT_OFF};
-use crate::gate::guard::Answer;
+use crate::gate::guard::{Answer, Ask};
 use crate::model::Http;
 use crate::model::config::Config;
 use crate::model::decide::{Answer as Decision, Question};
@@ -81,6 +81,10 @@ impl Tasks {
 
 type Build = dyn Fn() -> Result<Engine, String> + Send + Sync;
 
+/// Asks the user whether a line the safety gate stops may run ("Allow
+/// this?"). It runs on the engine's thread, which waits for the answer.
+pub type Confirm = dyn Fn(&Ask) -> Answer + Send + Sync;
+
 struct Inner {
     build: Arc<Build>,
     http: Arc<dyn Http>,
@@ -92,6 +96,9 @@ struct Inner {
     active: Mutex<Vec<Arc<AtomicBool>>>,
     /// Runs that post input hold the per-user acting lock.
     exclusive: bool,
+    /// Who answers the gate's questions. Without one, every line that
+    /// would ask is denied.
+    confirm: Mutex<Option<Arc<Confirm>>>,
 }
 
 /// Cheap to clone; every clone is the same service.
@@ -133,7 +140,20 @@ impl Service {
             ended: Condvar::new(),
             active: Mutex::default(),
             exclusive,
+            confirm: Mutex::default(),
         }))
+    }
+
+    /// Who the safety gate asks before a line that needs the user's yes;
+    /// `None`: nobody, and such lines are denied (the default).
+    pub fn set_confirm(&self, confirm: Option<Arc<Confirm>>) {
+        *lock(&self.0.confirm) = confirm;
+    }
+
+    /// The gate's way to ask, for one run.
+    fn approver(&self) -> impl FnMut(&Ask) -> Answer + Send + 'static {
+        let confirm = lock(&self.0.confirm).clone();
+        move |ask| confirm.as_ref().map_or(Answer::Unavailable, |f| f(ask))
     }
 
     /// Windows a person would call windows, topmost first. Like everything
@@ -171,6 +191,7 @@ impl Service {
         lock(&self.0.active).push(cancel.clone());
         let flag = cancel.clone();
         let exclusive = self.0.exclusive;
+        let mut approve = self.approver();
         let report = self.on_engine(move |engine| {
             // Held until the batch and its settle are over.
             let _acting = if exclusive { acting::hold(mode)? } else { None };
@@ -178,12 +199,12 @@ impl Service {
             let request = ActRequest {
                 observation,
                 lines: &lines,
-                // Only the check for dangerous lines asks for it, and that is off.
+                // Freefall's direct commands state no task either.
                 purpose: "",
                 mode,
                 cancel: &flag,
             };
-            engine.act(&request, &mut |_| Answer::Unavailable)
+            engine.act(&request, &mut approve)
         });
         lock(&self.0.active).retain(|f| !Arc::ptr_eq(f, cancel));
         report
@@ -224,6 +245,7 @@ impl Service {
         let worker = self.worker()?;
         let cancel = Arc::new(AtomicBool::new(false));
         let id = self.add_task(window, &text, mode, cancel.clone())?;
+        let mut approve = self.approver();
         let running = Running {
             service: self.clone(),
             id,
@@ -240,9 +262,7 @@ impl Service {
                     cancel: &cancel,
                     max_turns,
                 };
-                let outcome = brain::run(engine, &models, &task, &mut |_| Answer::Unavailable, &mut |step| {
-                    running.step(step)
-                });
+                let outcome = brain::run(engine, &models, &task, &mut approve, &mut |step| running.step(step));
                 running.end(outcome);
             },
             |()| (),

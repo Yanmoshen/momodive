@@ -161,17 +161,18 @@ fn risky_lines_ask_and_no_or_nobody_means_no() {
     assert_eq!(ask.action, r#"press button "Send""#);
     assert_eq!(ask.purpose, "Fill in the form");
 
+    // As Freefall's gate: a no, or nobody to ask, is not confirmed.
     b.answer = Answer::No;
     let r = b.act(&["press #3"]);
-    assert!(error(&r).contains("the user said no"));
+    assert_eq!(error(&r), r#"denied: the target is button "Send" (not confirmed)"#);
     b.answer = Answer::Unavailable;
     let r = b.act(&["click 130 110"]);
-    assert!(error(&r).contains("cannot ask"));
+    assert!(error(&r).starts_with("denied: ") && error(&r).ends_with(" (not confirmed)"));
     assert_eq!(b.fakes.0.borrow().acted.len(), 1);
     assert!(b.posted().is_empty());
 
     let r = b.act(&[r#"type "rm -rf /""#]);
-    assert_eq!(error(&r), "refused: dangerous shell text");
+    assert_eq!(error(&r), "denied: dangerous shell text");
 }
 
 #[test]

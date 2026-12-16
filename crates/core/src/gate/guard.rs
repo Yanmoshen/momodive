@@ -1,12 +1,15 @@
 //! The gate as the engine uses it: what a line lands on, what was focused
 //! before, and the question to the user.
 //!
-//! Off for now ([`crate::Engine::gate`] is `None`): the prototype runs every
-//! line it is given.
+//! As Freefall's `SafetyGate.finalize`: a line the gate denies never runs,
+//! and one it would ask about runs only when the user says yes. When nobody
+//! can be asked, or the user says no, it is denied too. A dry run posts
+//! nothing, so it only reports what would ask.
 
 use std::collections::HashSet;
 
-use super::{Context, Landing, Verdict, check, key_names};
+use super::rules::{Platform, Rules};
+use super::{Context, Landing, Verdict, check, command, key_names};
 use crate::engine::Batch;
 use crate::lines::Line;
 use crate::privacy::{Process, Table, Target, WindowInfo};
@@ -40,18 +43,33 @@ struct Focus {
     password: bool,
 }
 
-#[derive(Default)]
 pub struct Guard {
     focus: Option<Focus>,
     /// Where the last pointer line went, in pixels of its observation.
     pointer: Option<(i64, i64)>,
     /// Apps hosting the agent that the user allowed it to act in.
     hosts: HashSet<Process>,
+    /// Freefall's rule layer, with the keys lines of this batch hold.
+    rules: Rules,
+}
+
+impl Default for Guard {
+    fn default() -> Guard {
+        Guard {
+            focus: None,
+            pointer: None,
+            hosts: HashSet::new(),
+            rules: Rules::new(Platform::Windows),
+        }
+    }
 }
 
 impl Guard {
     /// Before a batch: the agent's own window needs the user's permission.
     pub fn enter(&mut self, batch: &Batch, info: &WindowInfo, approve: &mut Approver) -> Result<(), String> {
+        // What is still down between batches, the input backend reports
+        // (Freefall clears its own record when it goes back to Listening).
+        self.rules.held.clear();
         let process = batch.target.process;
         if info.hosts_agent && !self.hosts.contains(&process) {
             let why = "the agent itself runs in this app, so it could answer its own permission prompts there";
@@ -77,9 +95,9 @@ impl Guard {
             drive: batch.mode == Mode::Drive,
             terminal: batch.terminal,
         };
-        match check(line, &on, &ctx) {
+        match check(line, &on, &ctx, &self.rules) {
             Verdict::Allow => Ok(None),
-            Verdict::Deny(why) => Err(format!("refused: {why}")),
+            Verdict::Deny(why) => Err(denied(&why)),
             // A dry run posts nothing, so there is nothing to agree to.
             Verdict::Confirm(why) if batch.mode == Mode::DryRun => Ok(Some(format!("dry run, would ask first: {why}"))),
             Verdict::Confirm(why) => {
@@ -125,8 +143,10 @@ impl Guard {
         on
     }
 
-    /// Keep track of the pointer and the keyboard focus after a line that ran.
+    /// Keep track of the pointer, the keyboard focus and the keys held
+    /// after a line that ran.
     pub fn ran(&mut self, target: Target, table: &Table, line: &Line) {
+        self.rules.note_ran(&command(line));
         let to = match line {
             Line::Drag { x2, y2, .. } => Some((*x2, *y2)),
             _ => line.point(),
@@ -164,14 +184,17 @@ fn ask(batch: &Batch, action: impl Into<String>, reason: impl Into<String>) -> A
     }
 }
 
+/// Why a line did not run, as Freefall reports it (`denied: <reason>`).
+fn denied(reason: &str) -> String {
+    format!("denied: {reason}")
+}
+
+/// A line that asks runs only on a yes: no answer, or no way to ask, is a
+/// no (`SafetyGate.finalize`).
 fn permit(approve: &mut Approver, ask: &Ask) -> Result<(), String> {
     match approve(ask) {
         Answer::Yes => Ok(()),
-        Answer::No => Err(format!("the user said no ({})", ask.reason)),
-        Answer::Unavailable => Err(format!(
-            "this needs the user's permission ({}), and this client cannot ask them; leave this step to the user",
-            ask.reason
-        )),
+        Answer::No | Answer::Unavailable => Err(denied(&format!("{} (not confirmed)", ask.reason))),
     }
 }
 

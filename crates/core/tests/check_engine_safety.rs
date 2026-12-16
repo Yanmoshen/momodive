@@ -252,7 +252,11 @@ fn a_stopped_batch_returns_without_waiting_for_the_window_to_settle() {
     let start = Instant::now();
     let r = act(&mut engine, &["wait 5000", "press a"], Mode::Background, &cancel).unwrap();
     stopper.join().unwrap();
-    assert!(start.elapsed() < Duration::from_millis(600), "took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_millis(600),
+        "took {:?}",
+        start.elapsed()
+    );
     assert_eq!(r.results[0].outcome, Err("stopped".into()));
     assert!(r.after.is_ok(), "the window is still shown: {:?}", r.after.err());
 }
