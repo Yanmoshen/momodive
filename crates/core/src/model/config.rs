@@ -24,8 +24,8 @@
 //! where screenshots and keys go.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -441,7 +441,11 @@ mod tests {
 
     #[test]
     fn the_settings_file_is_found_in_order() {
-        let dir = Path::new(if cfg!(windows) { r"C:\apps\momodive" } else { "/apps/momodive" });
+        let dir = Path::new(if cfg!(windows) {
+            r"C:\apps\momodive"
+        } else {
+            "/apps/momodive"
+        });
         let appdata = Some(OsString::from(if cfg!(windows) {
             r"C:\Users\u\AppData\Roaming"
         } else {
@@ -452,12 +456,18 @@ mod tests {
         let named = locate(Some("x.json".into()), Some(dir), appdata.clone(), &here).unwrap();
         assert_eq!((named.path, named.from), (PathBuf::from("x.json"), Source::Variable));
         let portable = locate(Some("".into()), Some(dir), appdata.clone(), &here).unwrap();
-        assert_eq!((portable.path, portable.from), (dir.join("config.json"), Source::Portable));
+        assert_eq!(
+            (portable.path, portable.from),
+            (dir.join("config.json"), Source::Portable)
+        );
         let user = locate(None, Some(dir), appdata, &nowhere).unwrap();
         assert_eq!(user.from, Source::User);
         assert!(user.path.ends_with(Path::new("momodive").join("config.json")));
         // Never the working directory: relative places do not count.
-        assert_eq!(locate(None, Some(Path::new("rel")), Some("rel".into()), &|_: &Path| true), None);
+        assert_eq!(
+            locate(None, Some(Path::new("rel")), Some("rel".into()), &|_: &Path| true),
+            None
+        );
         let missing = std::env::temp_dir().join("momodive-no-such-dir").join("config.json");
         assert_eq!(read_settings(&missing).unwrap(), "");
     }

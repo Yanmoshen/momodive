@@ -58,7 +58,9 @@ pub enum Network {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
     /// It answered; `saw_image`: it named the colour.
-    Works { saw_image: bool },
+    Works {
+        saw_image: bool,
+    },
     Failed(Problem),
 }
 
@@ -111,7 +113,12 @@ pub fn list(url: &Url, key: &Secret, http: &dyn Http) -> Result<Vec<String>, Pro
         .map_err(|e| Problem::Unreachable(network(&e)))?;
     let scrub = |text: &str| -> String {
         let text = redact(text, &[key.expose()]);
-        text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(300)
+            .collect()
     };
     if !(200..300).contains(&status) {
         let text = String::from_utf8_lossy(&body);
@@ -119,7 +126,10 @@ pub fn list(url: &Url, key: &Secret, http: &dyn Http) -> Result<Vec<String>, Pro
             .ok()
             .and_then(|v| {
                 let e = v.get("error").unwrap_or(&v);
-                e.get("message").and_then(Value::as_str).or(e.as_str()).map(str::to_string)
+                e.get("message")
+                    .and_then(Value::as_str)
+                    .or(e.as_str())
+                    .map(str::to_string)
             })
             .unwrap_or_default();
         return Err(classify(Some(status), &scrub(&why)));
@@ -134,7 +144,9 @@ pub fn list(url: &Url, key: &Secret, http: &dyn Http) -> Result<Vec<String>, Pro
     let mut names: Vec<String> = items
         .iter()
         .filter_map(|m| {
-            let name = m.as_str().or_else(|| ["id", "name", "model"].iter().find_map(|k| m[*k].as_str()))?;
+            let name = m
+                .as_str()
+                .or_else(|| ["id", "name", "model"].iter().find_map(|k| m[*k].as_str()))?;
             let name = name.trim();
             (!name.is_empty() && name.len() <= 200 && !name.contains(char::is_control)).then(|| name.to_string())
         })
@@ -234,7 +246,10 @@ mod tests {
             on_data: &mut dyn FnMut(u16, &[u8]) -> bool,
         ) -> Result<u16, String> {
             let headers: Vec<String> = headers.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            self.sent.lock().unwrap().push(format!("{}{} {}", url.host, url.path, headers.join(" ")));
+            self.sent
+                .lock()
+                .unwrap()
+                .push(format!("{}{} {}", url.host, url.path, headers.join(" ")));
             on_data(self.status, self.body.as_bytes());
             Ok(self.status)
         }
@@ -249,8 +264,12 @@ mod tests {
     }
 
     fn config() -> ModelConfig {
-        let env = [("BASE_URL", "https://api.example.com/v1"), ("MODEL", "m"), ("API_KEY", "sk-checkkey123456")]
-            .map(|(k, v)| (format!("MOMODIVE_PLANNER_{k}"), v.to_string()));
+        let env = [
+            ("BASE_URL", "https://api.example.com/v1"),
+            ("MODEL", "m"),
+            ("API_KEY", "sk-checkkey123456"),
+        ]
+        .map(|(k, v)| (format!("MOMODIVE_PLANNER_{k}"), v.to_string()));
         Config::parse("", env).unwrap().model(Role::Planner).unwrap().unwrap()
     }
 
@@ -262,10 +281,22 @@ mod tests {
         assert_eq!(check(config(), canned(200, blind)), Check::Works { saw_image: false });
         assert_eq!(check(config(), canned(200, "")), Check::Failed(Problem::EmptyReply));
         let cases = [
-            (401, r#"{"error":{"message":"Incorrect API key provided"}}"#, Problem::BadKey),
-            (404, r#"{"error":{"message":"The model `m` does not exist"}}"#, Problem::NoModel),
+            (
+                401,
+                r#"{"error":{"message":"Incorrect API key provided"}}"#,
+                Problem::BadKey,
+            ),
+            (
+                404,
+                r#"{"error":{"message":"The model `m` does not exist"}}"#,
+                Problem::NoModel,
+            ),
             (404, "<html>Not Found</html>", Problem::WrongAddress),
-            (400, r#"{"error":{"message":"This model does not support image input"}}"#, Problem::NoVision),
+            (
+                400,
+                r#"{"error":{"message":"This model does not support image input"}}"#,
+                Problem::NoVision,
+            ),
             (
                 400,
                 r#"{"error":{"message":"Failed to deserialize: unknown variant `image_url`, expected `text`"}}"#,
@@ -275,18 +306,28 @@ mod tests {
             (503, "busy", Problem::ServerError(503)),
         ];
         for (status, body, want) in cases {
-            assert_eq!(check(config(), canned(status, body)), Check::Failed(want), "{status} {body}");
+            assert_eq!(
+                check(config(), canned(status, body)),
+                Check::Failed(want),
+                "{status} {body}"
+            );
         }
     }
 
     #[test]
     fn the_list_comes_sorted_and_the_key_only_in_its_header() {
-        let http = canned(200, r#"{"object":"list","data":[{"id":"b-model"},{"id":"A-model"},{"id":"b-model"}]}"#);
+        let http = canned(
+            200,
+            r#"{"object":"list","data":[{"id":"b-model"},{"id":"A-model"},{"id":"b-model"}]}"#,
+        );
         let url = Url::parse("https://api.example.com/v1/").unwrap();
         let key = Secret::new("sk-listkey123456");
         assert_eq!(list(&url, &key, &*http).unwrap(), ["A-model", "b-model"]);
         let sent = http.sent.lock().unwrap().remove(0);
-        assert_eq!(sent, "api.example.com/v1/models accept=application/json authorization=Bearer sk-listkey123456");
+        assert_eq!(
+            sent,
+            "api.example.com/v1/models accept=application/json authorization=Bearer sk-listkey123456"
+        );
         let http = canned(401, r#"{"error":{"message":"bad key sk-listkey123456"}}"#);
         assert_eq!(list(&url, &key, &*http).unwrap_err(), Problem::BadKey);
         let http = canned(500, r#"{"error":{"message":"oops, key sk-listkey123456 broke"}}"#);
