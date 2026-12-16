@@ -3,6 +3,7 @@
 //! Follows Freefall's `providers/openai_compatible.py` and the classes that
 //! extend it.
 
+use std::fmt;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
@@ -22,6 +23,30 @@ enum Vendor {
     OpenRouter,
     DeepSeek,
     Ollama,
+}
+
+/// Why a request failed. Every text in it is scrubbed of the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// No answer came: the network, the server's name, its certificate.
+    Network { host: String, why: String },
+    /// The server answered with an error status, and why in its own words.
+    Refused { host: String, status: u16, why: String },
+    /// The answer began, then reported an error.
+    Stream { host: String, why: String },
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Failure::Network { host, why } => write!(f, "{host}: {why}"),
+            Failure::Refused { host, status, why } => {
+                let sep = if why.is_empty() { "" } else { ": " };
+                write!(f, "HTTP {status} from {host}{sep}{why}")
+            }
+            Failure::Stream { host, why } => write!(f, "{host} error: {why}"),
+        }
+    }
 }
 
 pub struct OpenAiCompatible {
@@ -101,7 +126,7 @@ impl OpenAiCompatible {
         body.into()
     }
 
-    fn scrub(&self, text: &str, max: usize) -> String {
+    pub(crate) fn scrub(&self, text: &str, max: usize) -> String {
         // Scrubbed before it is cut, so no key is left half visible.
         let text = redact(text, &[self.config.key.expose()]);
         text.split_whitespace()
@@ -114,7 +139,7 @@ impl OpenAiCompatible {
 
     /// What the server says went wrong: its message and code, nothing else of
     /// the body.
-    fn error_text(&self, body: &[u8]) -> String {
+    pub(crate) fn error_text(&self, body: &[u8]) -> String {
         let raw = String::from_utf8_lossy(body);
         let text = match serde_json::from_str::<Value>(&raw) {
             Ok(v) => {
@@ -141,10 +166,13 @@ impl OpenAiCompatible {
     }
 
     /// One event of the stream. `Ok(false)`: the caller wants no more.
-    fn event(&self, ev: &Value, on_text: &mut dyn FnMut(&str) -> bool) -> Result<bool, String> {
+    fn event(&self, ev: &Value, on_text: &mut dyn FnMut(&str) -> bool) -> Result<bool, Failure> {
         if let Some(e) = ev.get("error").filter(|e| !e.is_null()) {
             let text = e["message"].as_str().or(e.as_str()).unwrap_or("unknown error");
-            return Err(format!("{} error: {}", self.config.url.host, self.scrub(text, 200)));
+            return Err(Failure::Stream {
+                host: self.config.url.host.clone(),
+                why: self.scrub(text, 200),
+            });
         }
         for choice in ev["choices"].as_array().into_iter().flatten() {
             if let Some(text) = choice["delta"]["content"].as_str().filter(|t| !t.is_empty())
@@ -174,6 +202,13 @@ impl Provider for OpenAiCompatible {
     }
 
     fn stream(&self, request: &Request, on_text: &mut dyn FnMut(&str) -> bool) -> Result<(), String> {
+        self.send(request, on_text).map_err(|e| e.to_string())
+    }
+}
+
+impl OpenAiCompatible {
+    /// [`Provider::stream`], telling apart why it failed.
+    pub fn send(&self, request: &Request, on_text: &mut dyn FnMut(&str) -> bool) -> Result<(), Failure> {
         let mut headers = vec![("content-type", "application/json".to_string())];
         if !self.config.key.expose().is_empty() {
             headers.push(("authorization", format!("Bearer {}", self.config.key.expose())));
@@ -201,11 +236,16 @@ impl Provider for OpenAiCompatible {
                 }
                 !sse.done
             })
-            .map_err(|e| format!("{}: {}", url.host, self.scrub(&e, 300)))?;
+            .map_err(|e| Failure::Network {
+                host: url.host.clone(),
+                why: self.scrub(&e, 300),
+            })?;
         if !(200..300).contains(&status) {
-            let why = self.error_text(&refused);
-            let sep = if why.is_empty() { "" } else { ": " };
-            return Err(format!("HTTP {status} from {}{sep}{why}", url.host));
+            return Err(Failure::Refused {
+                host: url.host.clone(),
+                status,
+                why: self.error_text(&refused),
+            });
         }
         if outcome? {
             for ev in sse.finish() {

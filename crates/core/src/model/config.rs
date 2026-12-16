@@ -1,7 +1,9 @@
 //! Settings: which model does what, and what the user allows.
 //!
-//! They come from `%APPDATA%\momodive\config.json` (or the file named by
-//! `MOMODIVE_CONFIG`) and from environment variables, which win:
+//! They come from a settings file and from environment variables, which win.
+//! The file is the first of: the one named by `MOMODIVE_CONFIG`; `config.json`
+//! next to the program, when there is one (portable use: the desktop app and
+//! the MCP server in one folder share it); `%APPDATA%\momodive\config.json`.
 //!
 //! ```json
 //! {
@@ -9,6 +11,7 @@
 //!     "planner": { "base_url": "https://openrouter.ai/api/v1", "model": "google/gemini-3.1-flash-lite",
 //!                  "api_key_env": "OPENROUTER_API_KEY" },
 //!     "decider": { "base_url": "...", "model": "...", "api_key": "..." }
+//!     // or "decider": { "same_as_planner": true }
 //!   },
 //!   "real_input": false
 //! }
@@ -22,7 +25,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -159,6 +163,8 @@ struct ModelFile {
     reasoning_effort: String,
     think: bool,
     extra_body: Map<String, Value>,
+    /// The decider only: use the planner's model.
+    same_as_planner: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -182,34 +188,91 @@ pub struct Config {
     env: BTreeMap<String, String>,
 }
 
+/// Where the settings file is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub path: PathBuf,
+    pub from: Source,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Named by `MOMODIVE_CONFIG`.
+    Variable,
+    /// `config.json` next to the program.
+    Portable,
+    /// `%APPDATA%\momodive\config.json`.
+    User,
+}
+
+/// The settings file's name next to the program, for portable use.
+pub const PORTABLE_NAME: &str = "config.json";
+
+/// The rule of [`Config::locate`], with the world passed in. The working
+/// directory is never one of the places.
+pub fn locate(
+    variable: Option<OsString>,
+    program_dir: Option<&Path>,
+    appdata: Option<OsString>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<Location> {
+    if let Some(path) = variable.filter(|p| !p.is_empty()) {
+        return Some(Location {
+            path: path.into(),
+            from: Source::Variable,
+        });
+    }
+    if let Some(dir) = program_dir.filter(|d| d.is_absolute()) {
+        let path = dir.join(PORTABLE_NAME);
+        if is_file(&path) {
+            return Some(Location {
+                path,
+                from: Source::Portable,
+            });
+        }
+    }
+    let appdata = PathBuf::from(appdata.filter(|p| !p.is_empty())?);
+    appdata.is_absolute().then(|| Location {
+        path: appdata.join("momodive").join("config.json"),
+        from: Source::User,
+    })
+}
+
+/// The settings file's text; empty when there is no file yet.
+pub fn read_settings(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("the settings file cannot be read: {}", e.kind())),
+    }
+}
+
 /// The environment variable for one value of a role.
 fn env_name(role: Role, value: &str) -> String {
     format!("MOMODIVE_{}_{value}", role.name().to_uppercase())
 }
 
 impl Config {
-    /// Where the settings file is: `MOMODIVE_CONFIG`, or the user's own.
+    /// Where the settings file is, see the top of this module.
     pub fn path() -> Option<PathBuf> {
-        if let Some(path) = std::env::var_os("MOMODIVE_CONFIG").filter(|p| !p.is_empty()) {
-            return Some(path.into());
-        }
-        Some(
-            PathBuf::from(std::env::var_os("APPDATA")?)
-                .join("momodive")
-                .join("config.json"),
+        Config::locate().map(|l| l.path)
+    }
+
+    /// Where the settings file is, and why there.
+    pub fn locate() -> Option<Location> {
+        let exe = std::env::current_exe().ok();
+        locate(
+            std::env::var_os("MOMODIVE_CONFIG"),
+            exe.as_deref().and_then(Path::parent),
+            std::env::var_os("APPDATA"),
+            &|p: &Path| p.is_file(),
         )
     }
 
-    /// Read the settings. No file is fine unless `MOMODIVE_CONFIG` names one.
+    /// Read the settings. A file that is not there yet means nothing is set.
     pub fn load() -> Result<Config, String> {
         let text = match Config::path() {
-            Some(path) => match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("MOMODIVE_CONFIG").is_none() => {
-                    String::new()
-                }
-                Err(e) => return Err(format!("the settings file cannot be read: {}", e.kind())),
-            },
+            Some(path) => read_settings(&path)?,
             None => String::new(),
         };
         Config::parse(
@@ -255,6 +318,7 @@ impl Config {
     pub fn model(&self, role: Role) -> Result<Option<ModelConfig>, String> {
         let file = match role {
             Role::Planner => &self.file.models.planner,
+            Role::Decider if self.file.models.decider.same_as_planner => return self.model(Role::Planner),
             Role::Decider => &self.file.models.decider,
         };
         let name = role.name();
@@ -373,6 +437,38 @@ mod tests {
         let file = r#"{"models": {"planner": {"base_url": "https://a.example", "model": "m", "api_key_env": "sk-very-secret"}}}"#;
         let e = Config::parse(file, []).unwrap().model(Role::Planner).unwrap_err();
         assert!(!e.contains("secret"), "{e}");
+    }
+
+    #[test]
+    fn the_settings_file_is_found_in_order() {
+        let dir = Path::new(if cfg!(windows) { r"C:\apps\momodive" } else { "/apps/momodive" });
+        let appdata = Some(OsString::from(if cfg!(windows) {
+            r"C:\Users\u\AppData\Roaming"
+        } else {
+            "/home/u"
+        }));
+        let here = |p: &Path| p == dir.join("config.json");
+        let nowhere = |_: &Path| false;
+        let named = locate(Some("x.json".into()), Some(dir), appdata.clone(), &here).unwrap();
+        assert_eq!((named.path, named.from), (PathBuf::from("x.json"), Source::Variable));
+        let portable = locate(Some("".into()), Some(dir), appdata.clone(), &here).unwrap();
+        assert_eq!((portable.path, portable.from), (dir.join("config.json"), Source::Portable));
+        let user = locate(None, Some(dir), appdata, &nowhere).unwrap();
+        assert_eq!(user.from, Source::User);
+        assert!(user.path.ends_with(Path::new("momodive").join("config.json")));
+        // Never the working directory: relative places do not count.
+        assert_eq!(locate(None, Some(Path::new("rel")), Some("rel".into()), &|_: &Path| true), None);
+        let missing = std::env::temp_dir().join("momodive-no-such-dir").join("config.json");
+        assert_eq!(read_settings(&missing).unwrap(), "");
+    }
+
+    #[test]
+    fn the_decider_can_be_the_planner() {
+        let file = r#"{"models": {"planner": {"base_url": "https://a.example/v1", "model": "one", "api_key": "k-123456789"},
+            "decider": {"same_as_planner": true, "model": "ignored"}}}"#;
+        let c = Config::parse(file, []).unwrap();
+        let d = c.model(Role::Decider).unwrap().unwrap();
+        assert_eq!((d.model.as_str(), d.key.expose()), ("one", "k-123456789"));
     }
 
     #[test]

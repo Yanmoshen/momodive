@@ -91,6 +91,28 @@ impl Http for WinHttp {
         body: &[u8],
         on_data: &mut dyn FnMut(u16, &[u8]) -> bool,
     ) -> Result<u16, String> {
+        self.request(w!("POST"), url, headers, body, on_data)
+    }
+
+    fn get(
+        &self,
+        url: &Url,
+        headers: &[(&str, String)],
+        on_data: &mut dyn FnMut(u16, &[u8]) -> bool,
+    ) -> Result<u16, String> {
+        self.request(w!("GET"), url, headers, &[], on_data)
+    }
+}
+
+impl WinHttp {
+    fn request(
+        &self,
+        method: PCWSTR,
+        url: &Url,
+        headers: &[(&str, String)],
+        body: &[u8],
+        on_data: &mut dyn FnMut(u16, &[u8]) -> bool,
+    ) -> Result<u16, String> {
         let session = if url.loopback() {
             self.local.get_or_init(|| session(false))
         } else {
@@ -116,7 +138,7 @@ impl Http for WinHttp {
             let connection = Handle::new(WinHttpConnect(session.0, &HSTRING::from(&url.host), url.port, 0))?;
             let request = Handle::new(WinHttpOpenRequest(
                 connection.0,
-                w!("POST"),
+                method,
                 &HSTRING::from(&url.path),
                 PCWSTR::null(),
                 PCWSTR::null(),
@@ -124,8 +146,8 @@ impl Http for WinHttp {
                 secure,
             ))?;
             WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off)).map_err(fail)?;
-            WinHttpSendRequest(request.0, Some(&headers), Some(body.as_ptr().cast()), length, length, 0)
-                .map_err(fail)?;
+            let body = (!body.is_empty()).then(|| body.as_ptr().cast());
+            WinHttpSendRequest(request.0, Some(&headers), body, length, length, 0).map_err(fail)?;
             WinHttpReceiveResponse(request.0, null_mut()).map_err(fail)?;
             let (mut status, mut size) = (0u32, size_of::<u32>() as u32);
             WinHttpQueryHeaders(

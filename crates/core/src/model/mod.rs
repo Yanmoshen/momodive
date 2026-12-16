@@ -7,6 +7,7 @@
 pub mod config;
 pub mod decide;
 pub mod openai_compatible;
+pub mod probe;
 pub mod redact;
 mod sse;
 
@@ -45,7 +46,8 @@ pub trait Provider: Send + Sync {
     fn stream(&self, request: &Request, on_text: &mut dyn FnMut(&str) -> bool) -> Result<(), String>;
 }
 
-/// One HTTP POST. The OS does it (WinHTTP on Windows), TLS and proxy included.
+/// HTTP requests. The OS does them (WinHTTP on Windows), TLS and proxy
+/// included.
 pub trait Http: Send + Sync {
     /// `on_data` gets the status and each part of the body as it arrives, and
     /// returns false to stop reading. Returns the status. Redirects are not
@@ -57,6 +59,17 @@ pub trait Http: Send + Sync {
         body: &[u8],
         on_data: &mut dyn FnMut(u16, &[u8]) -> bool,
     ) -> Result<u16, String>;
+
+    /// One HTTP GET, the same way as [`Http::post`].
+    fn get(
+        &self,
+        url: &Url,
+        headers: &[(&str, String)],
+        on_data: &mut dyn FnMut(u16, &[u8]) -> bool,
+    ) -> Result<u16, String> {
+        let _ = (url, headers, on_data);
+        Err("this connection cannot read lists".into())
+    }
 }
 
 /// Standard base64 with padding, for images in JSON.
