@@ -145,10 +145,7 @@ impl Accessibility for Fakes {
         Ok(self.0.borrow().tree.clone())
     }
     fn act(&mut self, el: &AxElement, action: &AxAction, _: bool) -> Result<&'static str, String> {
-        self.0
-            .borrow_mut()
-            .acted
-            .push((el.name().to_string(), action.clone()));
+        self.0.borrow_mut().acted.push((el.name().to_string(), action.clone()));
         self.turn();
         Ok(match action {
             AxAction::Press => "pressed",

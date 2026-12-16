@@ -1,6 +1,6 @@
 //! Captured pixels to the frame that is sent, pure: D3D11 readback rows to a
-//! packed BGRA image, the full-screen crop, the Private-mode composite (only
-//! the target's own window captures on black, nothing else), downscaling,
+//! packed BGRA image, the composite (only the target's own window captures on
+//! black, nothing else), downscaling,
 //! and the 24-bit BGR rows the JPEG encoder takes.
 
 /// Packed 8-bit BGRA, `width * 4` bytes per row.
@@ -11,9 +11,18 @@ pub struct Bgra {
     pub data: Vec<u8>,
 }
 
-/// Frames wider than this are scaled down before encoding (the brain refuses
-/// frames over 16 MP, and models see less detail than this anyway).
-pub const MAX_WIDTH: u32 = 1920;
+/// Longest side of an encoded frame. Vision models scale larger images down
+/// themselves, and then pixel coordinates no longer match the window.
+pub const MAX_SIDE: u32 = 1568;
+
+/// The width that brings the longest side down to [`MAX_SIDE`].
+pub fn fit_width(width: u32, height: u32) -> u32 {
+    let longest = width.max(height);
+    if longest <= MAX_SIDE {
+        return width;
+    }
+    ((width as u64 * MAX_SIDE as u64 / longest as u64) as u32).max(1)
+}
 
 /// Whether a captured frame's content size has pixels to read. Windows
 /// Graphics Capture sends 0x0 (or negative) sizes while a window is
@@ -58,23 +67,6 @@ fn clamp_rect(r: [f64; 4], w: u32, h: u32) -> Option<[u32; 4]> {
     (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
 }
 
-/// The part of `src` (whose top-left pixel is at global `origin`) inside
-/// `region` (global pixels).
-pub fn crop(src: &Bgra, origin: [f64; 2], region: [f64; 4]) -> Result<Bgra, String> {
-    let local = [region[0] - origin[0], region[1] - origin[1], region[2], region[3]];
-    let [x, y, w, h] = clamp_rect(local, src.width, src.height).ok_or("capture: region outside the display")?;
-    let mut data = Vec::with_capacity(w as usize * h as usize * 4);
-    for row in y..y + h {
-        let start = (row as usize * src.width as usize + x as usize) * 4;
-        data.extend_from_slice(&src.data[start..start + w as usize * 4]);
-    }
-    Ok(Bgra {
-        width: w,
-        height: h,
-        data,
-    })
-}
-
 /// One captured window of the target: its pixels and where they sit
 /// (global pixels, top-left), and the parts of it the plan keeps.
 pub struct Layer<'a> {
@@ -83,7 +75,7 @@ pub struct Layer<'a> {
     pub keep: [f64; 4],
 }
 
-/// Private mode: a black frame of `region`, with each layer's own pixels
+/// A black frame of `region`, with each layer's own pixels
 /// painted inside its `keep` rect, bottom layer first. Pixels from anything
 /// but these per-window captures never enter it.
 pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
@@ -213,13 +205,10 @@ mod tests {
     }
 
     #[test]
-    fn crop_takes_the_region_from_a_display_with_an_origin() {
-        let mut d = solid(4, 2, [0, 0, 0]);
-        let (x, y, width) = (3, 1, 4);
-        d.data[(y * width + x) * 4] = 77; // pixel (3, 1)
-        let c = crop(&d, [-4.0, 0.0], [-1.0, 1.0, 1.0, 1.0]).unwrap();
-        assert_eq!((c.width, c.height, c.data[0]), (1, 1, 77));
-        assert!(crop(&d, [0.0, 0.0], [10.0, 10.0, 5.0, 5.0]).is_err());
+    fn the_longest_side_is_limited() {
+        assert_eq!(fit_width(800, 600), 800);
+        assert_eq!(fit_width(3136, 1000), 1568);
+        assert_eq!(fit_width(1000, 3136), 500);
     }
 
     #[test]

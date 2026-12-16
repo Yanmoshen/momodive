@@ -4,7 +4,7 @@
 //! `freefall/safety/gate.py`.
 //!
 //! The patterns are Python's own (`pypatterns.rs`), translated by
-//! `freefall_pycompat::pattern`
+//! [`crate::pycompat::pattern`]
 //! and run on fancy-regex, which backtracks like Python's `re`. fancy-regex
 //! stops after a backtrack limit; a search that hits it, or any other engine
 //! error, denies (fails closed).

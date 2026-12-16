@@ -56,7 +56,10 @@ pub struct WindowInfo {
 /// The target's windows, topmost first: the window itself, what it owns, and
 /// the ownerless menus its own thread shows.
 pub fn scope(target: Target, windows: &[WindowInfo]) -> Vec<&WindowInfo> {
-    let Some(main) = windows.iter().find(|w| w.id == target.window && w.owner == target.process) else {
+    let Some(main) = windows
+        .iter()
+        .find(|w| w.id == target.window && w.owner == target.process)
+    else {
         return Vec::new();
     };
     windows
@@ -107,7 +110,10 @@ pub struct View {
 impl View {
     /// The windows' rects in pixels of a frame of this region.
     pub fn frame_rects(&self, frame: [u32; 2]) -> Vec<[i64; 4]> {
-        self.windows.iter().map(|(_, r)| to_frame(*r, self.region, frame)).collect()
+        self.windows
+            .iter()
+            .map(|(_, r)| to_frame(*r, self.region, frame))
+            .collect()
     }
 }
 
@@ -266,16 +272,18 @@ impl Table {
             .filter(|e| e.layer == layer && e.contains(x, y))
             .collect();
         hit.sort_by_key(|e| (rank(e), e.w * e.h));
-        let keep = if hit.first().is_some_and(|e| rank(e) == 0) { 1 } else { 2 };
+        let keep = if hit.first().is_some_and(|e| rank(e) == 0) {
+            1
+        } else {
+            2
+        };
         hit.truncate(keep);
         hit
     }
 
     pub fn password_at(&self, x: i64, y: i64) -> bool {
         let layer = self.layer_at(x, y);
-        self.secure
-            .iter()
-            .any(|(l, r)| Some(*l) == layer && contains(*r, x, y))
+        self.secure.iter().any(|(l, r)| Some(*l) == layer && contains(*r, x, y))
     }
 }
 
@@ -395,12 +403,25 @@ mod tests {
     #[test]
     fn a_window_comes_with_its_dialogs_and_menus_only() {
         let main = window(10, [100.0, 100.0, 400.0, 300.0]);
-        let dialog = WindowInfo { root: 10, ..window(11, [200.0, 200.0, 100.0, 80.0]) };
-        let menu = WindowInfo { transient: true, ..window(12, [480.0, 120.0, 60.0, 200.0]) };
-        let other_thread_menu = WindowInfo { thread: 2, ..menu.clone() };
+        let dialog = WindowInfo {
+            root: 10,
+            ..window(11, [200.0, 200.0, 100.0, 80.0])
+        };
+        let menu = WindowInfo {
+            transient: true,
+            ..window(12, [480.0, 120.0, 60.0, 200.0])
+        };
+        let other_thread_menu = WindowInfo {
+            thread: 2,
+            ..menu.clone()
+        };
         // A second window of the same app: the desktop, say, or another document.
         let second = window(13, SCREEN);
-        let foreign = WindowInfo { owner: OTHER, root: 10, ..window(14, SCREEN) };
+        let foreign = WindowInfo {
+            owner: OTHER,
+            root: 10,
+            ..window(14, SCREEN)
+        };
         let all = [menu.clone(), dialog, main.clone(), second, foreign];
         assert_eq!(ids(TARGET, &all), [12, 11, 10]);
         let v = view(TARGET, &all, SCREEN).unwrap();
@@ -436,7 +457,10 @@ mod tests {
         assert!(check_frame(TARGET, APP, &Probe(Some(1000))).is_ok());
         assert!(check_frame(TARGET, OTHER, &Probe(Some(1000))).is_err());
         assert!(check_frame(TARGET, APP, &Probe(None)).is_err());
-        assert!(check_frame(TARGET, APP, &Probe(Some(2000))).is_err(), "the pid was reused");
+        assert!(
+            check_frame(TARGET, APP, &Probe(Some(2000))).is_err(),
+            "the pid was reused"
+        );
     }
 
     fn node(role: &str, title: &str, rect: [i64; 4]) -> AxNode {
@@ -528,8 +552,14 @@ mod tests {
     #[test]
     fn rects_map_into_the_frame() {
         let region = [100.0, 50.0, 640.0, 400.0];
-        assert_eq!(to_frame([120.0, 60.0, 100.0, 20.0], region, [1280, 800]), [40, 20, 200, 40]);
-        assert_eq!(to_frame([90.0, 40.0, 10.0, 10.0], region, [1280, 800]), [-20, -20, 20, 20]);
+        assert_eq!(
+            to_frame([120.0, 60.0, 100.0, 20.0], region, [1280, 800]),
+            [40, 20, 200, 40]
+        );
+        assert_eq!(
+            to_frame([90.0, 40.0, 10.0, 10.0], region, [1280, 800]),
+            [-20, -20, 20, 20]
+        );
     }
 
     #[test]

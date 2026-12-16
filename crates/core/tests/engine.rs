@@ -68,7 +68,13 @@ impl Bench {
     }
 
     fn posted(&self) -> Vec<String> {
-        self.fakes.0.borrow().posted.iter().map(|(_, e)| e.to_string()).collect()
+        self.fakes
+            .0
+            .borrow()
+            .posted
+            .iter()
+            .map(|(_, e)| e.to_string())
+            .collect()
     }
 }
 
@@ -104,7 +110,10 @@ fn observe_then_act_then_see_the_result() {
         ]
     );
     // Frame pixels map into the window, half size, at 100,50.
-    assert_eq!(b.posted(), ["mouse_move 130.2 107.8", "mouse_down left", "mouse_up left"]);
+    assert_eq!(
+        b.posted(),
+        ["mouse_move 130.2 107.8", "mouse_down left", "mouse_up left"]
+    );
     assert!(b.asked.is_empty());
 }
 

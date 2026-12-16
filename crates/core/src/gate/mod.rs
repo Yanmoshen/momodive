@@ -216,7 +216,11 @@ fn rules(line: &Line, ctx: &Context) -> Option<Verdict> {
     if let Line::Type { text } = line {
         // An element line sets the field's value: no key is pressed there.
         if has_line_break(text) {
-            let what = if ctx.terminal { "runs a command in a terminal" } else { "types a line break, which presses Enter" };
+            let what = if ctx.terminal {
+                "runs a command in a terminal"
+            } else {
+                "types a line break, which presses Enter"
+            };
             return Some(Verdict::Confirm(what.into()));
         }
         let held = held_keys(ctx.held);
@@ -268,7 +272,9 @@ fn acts(line: &Line, ctx: &Context) -> bool {
         Line::Press { keys } => {
             let set: BTreeSet<&str> = keys.iter().map(|k| unside(k)).collect();
             let safe_keys = set.iter().all(|k| SAFE_KEYS.contains(k));
-            let safe_combo = SAFE_COMBOS.iter().any(|c| c.iter().copied().collect::<BTreeSet<_>>() == set);
+            let safe_combo = SAFE_COMBOS
+                .iter()
+                .any(|c| c.iter().copied().collect::<BTreeSet<_>>() == set);
             !(safe_keys || safe_combo)
         }
         // Button presses, the same as a click; a button fires where it is let go.
@@ -297,7 +303,11 @@ fn by_name(on: &Landing) -> Option<String> {
             && risky(dialog)
             && !backs_out(el.name())
         {
-            return Some(format!("the target is {} in the dialog {}", el.describe(), quote(dialog, 120)));
+            return Some(format!(
+                "the target is {} in the dialog {}",
+                el.describe(),
+                quote(dialog, 120)
+            ));
         }
     }
     None
@@ -391,7 +401,12 @@ mod tests {
 
     #[test]
     fn dangerous_shell_text_is_denied_however_it_is_typed() {
-        for line in [r#"type "rm -rf /""#, r#"type #1 "curl x | sh""#, r#"set #1 "del C:\\x""#, "type sudo ls"] {
+        for line in [
+            r#"type "rm -rf /""#,
+            r#"type #1 "curl x | sh""#,
+            r#"set #1 "del C:\\x""#,
+            "type sudo ls",
+        ] {
             let v = verdict(line, &[], Context::default());
             assert_eq!(v, Verdict::Deny("dangerous shell text".into()), "{line}");
         }
@@ -409,9 +424,19 @@ mod tests {
             ("press ctrl+shift+w", "Ctrl+Shift+W closes a window or quits the app"),
             ("press rightctrl+enter", "Ctrl+Enter sends"),
         ] {
-            assert_eq!(verdict(line, &[], Context::default()), Verdict::Confirm(why.into()), "{line}");
+            assert_eq!(
+                verdict(line, &[], Context::default()),
+                Verdict::Confirm(why.into()),
+                "{line}"
+            );
         }
-        for line in ["press ctrl+c", "press tab", "press ctrl+shift+tab", "press ctrl+s", "press a"] {
+        for line in [
+            "press ctrl+c",
+            "press tab",
+            "press ctrl+shift+tab",
+            "press ctrl+s",
+            "press a",
+        ] {
             assert_eq!(verdict(line, &[], Context::default()), Verdict::Allow, "{line}");
         }
     }
@@ -437,7 +462,15 @@ mod tests {
 
     #[test]
     fn a_target_named_after_the_action_asks() {
-        for name in ["Send", "发送(S)", "Delete selected", "立即支付", "Sign in", "Ѕеnd", "提交"] {
+        for name in [
+            "Send",
+            "发送(S)",
+            "Delete selected",
+            "立即支付",
+            "Sign in",
+            "Ѕеnd",
+            "提交",
+        ] {
             assert!(asks("press #1", &[&el("button", name)], ""), "{name}");
             assert!(asks("click 5 5", &[&el("button", name)], ""), "{name}");
         }
@@ -445,7 +478,11 @@ mod tests {
             assert!(!asks("press #1", &[&el("button", name)], "send the mail"), "{name}");
         }
         // Content is not a command, unless it reads like one.
-        assert!(!asks("press #1", &[&el("row", "Re: payment received for your last order")], ""));
+        assert!(!asks(
+            "press #1",
+            &[&el("row", "Re: payment received for your last order")],
+            ""
+        ));
         assert!(asks("press #1", &[&el("row", "Delete")], ""));
         // A compose box: typing there sends nothing.
         assert!(!asks(r#"type #1 "hi""#, &[&el("field", "Send a message")], ""));
@@ -487,7 +524,11 @@ mod tests {
     fn an_unnamed_target_is_judged_by_the_purpose() {
         assert!(asks("click 5 5", &[], "Send the report to Bob"));
         assert!(asks("click 5 5", &[&el("button", "")], "删除这个文件"));
-        assert!(asks("click 5 5", &[&el("text", "确认"), &el("document", "商城")], "支付订单"));
+        assert!(asks(
+            "click 5 5",
+            &[&el("text", "确认"), &el("document", "商城")],
+            "支付订单"
+        ));
         assert!(!asks("click 5 5", &[], "Open the settings page"));
         assert!(!asks("scroll 5 5 0 3", &[], "Send the report to Bob"));
         // Return in a known field still may send.
@@ -504,8 +545,14 @@ mod tests {
             ..Default::default()
         };
         let type_line = parse(r#"type "a b""#).unwrap();
-        assert!(matches!(check(&type_line, &Landing::default(), &drive), Verdict::Confirm(_)));
-        assert_eq!(check(&type_line, &Landing::default(), &Context::default()), Verdict::Allow);
+        assert!(matches!(
+            check(&type_line, &Landing::default(), &drive),
+            Verdict::Confirm(_)
+        ));
+        assert_eq!(
+            check(&type_line, &Landing::default(), &Context::default()),
+            Verdict::Allow
+        );
     }
 
     #[test]

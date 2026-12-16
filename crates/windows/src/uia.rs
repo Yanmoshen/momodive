@@ -292,7 +292,11 @@ mod tests {
     #[test]
     fn native_windows_find_their_layer_or_are_left_out() {
         let view = [11, 10]; // a dialog above the main window
-        assert_eq!(window_layer(11, 11, &view, 1), Some(0), "the dialog inside the main tree");
+        assert_eq!(
+            window_layer(11, 11, &view, 1),
+            Some(0),
+            "the dialog inside the main tree"
+        );
         assert_eq!(window_layer(55, 10, &view, 1), Some(1), "an embedded browser");
         assert_eq!(window_layer(77, 77, &view, 1), None, "another app's window");
     }
@@ -324,7 +328,10 @@ mod tests {
             assert_eq!(plan_act(role, FULL, &AxAction::Press, None, true), Ok(UiaAct::Focus));
         }
         assert!(plan_act("button", FULL, &AxAction::Focus, None, false).is_err());
-        assert_eq!(plan_act("button", FULL, &AxAction::Focus, None, true), Ok(UiaAct::Focus));
+        assert_eq!(
+            plan_act("button", FULL, &AxAction::Focus, None, true),
+            Ok(UiaAct::Focus)
+        );
     }
 
     #[test]

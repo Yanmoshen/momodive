@@ -9,14 +9,15 @@
 //! path. Posted messages do not change the keyboard state, so shortcuts with
 //! modifiers (ctrl+s) are refused here: they need drive mode.
 
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::PlannedEvent;
+use momodive_core::lines::Button;
+use momodive_core::plan::PlannedEvent;
 
 use crate::keys::{self, Vk};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
 pub const WM_CHAR: u32 = 0x0102;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
@@ -34,11 +35,31 @@ pub const MK_MBUTTON: usize = 0x0010;
 /// coordinates (wheel messages keep screen coordinates, as Windows does).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
-    Mouse { msg: u32, x: f64, y: f64, wparam: usize },
-    Wheel { msg: u32, x: f64, y: f64, delta: i16 },
-    Key { msg: u32, vk: u16 },
-    Char { unit: u16 },
-    Sleep { ms: u64 },
+    /// `again`: the second press of a double click. Windows makes
+    /// WM_xBUTTONDBLCLK from real input only, so it has to be posted.
+    Mouse {
+        msg: u32,
+        x: f64,
+        y: f64,
+        wparam: usize,
+        again: bool,
+    },
+    Wheel {
+        msg: u32,
+        x: f64,
+        y: f64,
+        delta: i16,
+    },
+    Key {
+        msg: u32,
+        vk: u16,
+    },
+    Char {
+        unit: u16,
+    },
+    Sleep {
+        ms: u64,
+    },
 }
 
 fn button_msgs(b: Button) -> (u32, u32, usize) {
@@ -70,24 +91,48 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     let mut out = Vec::new();
     let mut at: Option<(f64, f64)> = None;
     let mut buttons = 0usize;
+    let mut last_up: Option<(Button, (f64, f64))> = None;
     for e in events {
         match e {
-            PlannedEvent::MouseMove { x, y } => at = Some((*x, *y)),
+            PlannedEvent::MouseMove { x, y } => {
+                // Hovering, and the way of a drag: apps follow the moves.
+                if let (Some((x0, y0)), true) = (at, buttons != 0) {
+                    out.push(Msg::Mouse {
+                        msg: WM_MOUSEMOVE,
+                        x: (x0 + x) / 2.0,
+                        y: (y0 + y) / 2.0,
+                        wparam: buttons,
+                        again: false,
+                    });
+                }
+                out.push(Msg::Mouse {
+                    msg: WM_MOUSEMOVE,
+                    x: *x,
+                    y: *y,
+                    wparam: buttons,
+                    again: false,
+                });
+                at = Some((*x, *y));
+            }
             PlannedEvent::MouseDown { button } | PlannedEvent::MouseUp { button } => {
                 let (x, y) = at.ok_or("bad_command: no point for the click")?;
                 let (down, up, mk) = button_msgs(*button);
-                let msg = if matches!(e, PlannedEvent::MouseDown { .. }) {
+                let press = matches!(e, PlannedEvent::MouseDown { .. });
+                let again = press && last_up == Some((*button, (x, y)));
+                let msg = if press {
                     buttons |= mk;
                     down
                 } else {
                     buttons &= !mk;
                     up
                 };
+                last_up = (!press).then_some((*button, (x, y)));
                 out.push(Msg::Mouse {
                     msg,
                     x,
                     y,
                     wparam: buttons,
+                    again,
                 });
             }
             PlannedEvent::Scroll { dx, dy } => {
@@ -104,7 +149,7 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
             }
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
                 if MODIFIER_NAMES.contains(&key.to_ascii_lowercase().as_str()) {
-                    return Err("bad_command: shortcuts with modifiers need drive mode on Windows".into());
+                    return Err("bad_command: shortcuts with modifiers need real input (mode: drive)".into());
                 }
                 let vk = match keys::virtual_key(key)? {
                     Vk::Code(vk) => vk,
@@ -166,6 +211,61 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
 mod tests {
     use super::*;
 
+    fn mouse(msg: u32, x: f64, y: f64, wparam: usize, again: bool) -> Msg {
+        Msg::Mouse {
+            msg,
+            x,
+            y,
+            wparam,
+            again,
+        }
+    }
+
+    #[test]
+    fn the_second_press_of_a_double_click_is_marked() {
+        let (down, up) = (
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        );
+        let ev = [
+            PlannedEvent::MouseMove { x: 5.0, y: 6.0 },
+            down.clone(),
+            up.clone(),
+            down,
+            up,
+        ];
+        let again: Vec<bool> = messages(&ev)
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                Msg::Mouse {
+                    msg: WM_LBUTTONDOWN,
+                    again,
+                    ..
+                } => Some(*again),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(again, [false, true]);
+    }
+
+    #[test]
+    fn a_drag_posts_the_way_with_the_button_down() {
+        let ev = [
+            PlannedEvent::MouseMove { x: 0.0, y: 0.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 10.0, y: 20.0 },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        assert_eq!(
+            messages(&ev).unwrap()[2..4],
+            [
+                mouse(WM_MOUSEMOVE, 5.0, 10.0, MK_LBUTTON, false),
+                mouse(WM_MOUSEMOVE, 10.0, 20.0, MK_LBUTTON, false),
+            ]
+        );
+    }
+
     #[test]
     fn a_click_is_down_and_up_at_the_planned_point() {
         let ev = [
@@ -176,18 +276,9 @@ mod tests {
         assert_eq!(
             messages(&ev).unwrap(),
             vec![
-                Msg::Mouse {
-                    msg: WM_LBUTTONDOWN,
-                    x: 120.5,
-                    y: 40.5,
-                    wparam: MK_LBUTTON
-                },
-                Msg::Mouse {
-                    msg: WM_LBUTTONUP,
-                    x: 120.5,
-                    y: 40.5,
-                    wparam: 0
-                },
+                mouse(WM_MOUSEMOVE, 120.5, 40.5, 0, false),
+                mouse(WM_LBUTTONDOWN, 120.5, 40.5, MK_LBUTTON, false),
+                mouse(WM_LBUTTONUP, 120.5, 40.5, 0, false),
             ]
         );
         assert!(
@@ -223,7 +314,7 @@ mod tests {
             PlannedEvent::KeyDown { key: "control".into() },
             PlannedEvent::KeyDown { key: "s".into() },
         ];
-        assert!(messages(&ev).unwrap_err().contains("drive mode"));
+        assert!(messages(&ev).unwrap_err().contains("mode: drive"));
     }
 
     #[test]
@@ -235,6 +326,7 @@ mod tests {
         assert_eq!(
             messages(&ev).unwrap(),
             vec![
+                mouse(WM_MOUSEMOVE, 1.0, 2.0, 0, false),
                 Msg::Wheel {
                     msg: WM_MOUSEWHEEL,
                     x: 1.0,

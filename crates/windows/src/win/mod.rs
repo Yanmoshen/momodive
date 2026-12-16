@@ -8,14 +8,11 @@ pub mod jpeg;
 pub mod monitor;
 pub mod probe;
 
-use freefall_client_core::backend::Backends;
-use freefall_client_core::privacy::TargetBinding;
+use momodive_core::backend::Backends;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
-use crate::winlist;
-
-/// Once per process, on the thread that runs the session: per-monitor DPI
+/// Once per process, on the thread that runs the engine: per-monitor DPI
 /// awareness (every coordinate is a physical pixel) and a COM apartment.
 pub fn init() -> Result<(), String> {
     // SAFETY: process-wide settings, called before any window or COM object.
@@ -30,19 +27,13 @@ pub fn init() -> Result<(), String> {
     Ok(())
 }
 
-/// The app instance for `--private NAME`: the process of the topmost visible
-/// window whose executable is NAME.exe.
-pub fn find_target(name: &str) -> Result<TargetBinding, String> {
-    winlist::find_target(&probe::windows(), name, &probe::image_path)
-}
-
-/// Capture, UI Automation, input and the process probe. `target` is the
-/// bound instance in Private mode; None for full screen.
-pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+/// Every backend, on the thread that called [`init`].
+pub fn backends() -> Result<Backends, String> {
     Ok(Backends {
-        capture: Box::new(capture::WinCapture::new(target)?),
-        ax: Box::new(ax::WinAx::new(background)?),
+        capture: Box::new(capture::WinCapture::new()?),
+        ax: Box::new(ax::WinAx::new()?),
         input: Box::new(input::WinInput::default()),
+        user: Box::new(monitor::WinUser::default()),
         probe: Box::new(probe::WinProbe),
     })
 }

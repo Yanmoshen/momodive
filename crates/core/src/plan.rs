@@ -209,10 +209,9 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
             None => KeyUp { key: key.clone() },
         }],
         Line::Wait { ms } => vec![Sleep { ms: *ms }],
-        Line::PressElement { .. }
-        | Line::TypeElement { .. }
-        | Line::SetElement { .. }
-        | Line::FocusElement { .. } => vec![],
+        Line::PressElement { .. } | Line::TypeElement { .. } | Line::SetElement { .. } | Line::FocusElement { .. } => {
+            vec![]
+        }
     })
 }
 

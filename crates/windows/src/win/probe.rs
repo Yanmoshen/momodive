@@ -4,16 +4,23 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use momodive_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -64,14 +71,18 @@ pub fn start_time(pid: u32) -> Option<u64> {
     (t != 0).then_some(t)
 }
 
-/// [`start_time`] remembered per pid for one read (a tree has thousands of
-/// nodes from a handful of processes).
-pub fn memo_start_time() -> impl Fn(u32) -> Option<u64> {
-    let seen = std::cell::RefCell::new(std::collections::HashMap::new());
+/// [`start_time`] remembered per pid for one list (many windows, few processes).
+fn memo_start_time() -> impl Fn(u32) -> Option<u64> {
+    let seen = std::cell::RefCell::new(HashMap::new());
     move |pid| *seen.borrow_mut().entry(pid).or_insert_with(|| start_time(pid))
 }
 
-/// Full image path of a process (for `--private NAME`).
+fn memo_image_path() -> impl Fn(u32) -> Option<String> {
+    let seen = std::cell::RefCell::new(HashMap::new());
+    move |pid| seen.borrow_mut().entry(pid).or_insert_with(|| image_path(pid)).clone()
+}
+
+/// Full image path of a process.
 pub fn image_path(pid: u32) -> Option<String> {
     let p = open(pid)?;
     let mut buf = vec![0u16; 1024];
@@ -85,11 +96,30 @@ pub fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
 
-pub fn pid_of(h: HWND) -> u32 {
+/// The process and thread that made a window; zeros for a stale handle.
+fn made_by(h: HWND) -> (u32, u32) {
     let mut pid = 0u32;
-    // SAFETY: valid out pointer; an invalid hwnd yields pid 0.
-    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-    pid
+    // SAFETY: valid out pointer; an invalid hwnd yields 0.
+    let thread = unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    (pid, thread)
+}
+
+pub fn pid_of(h: HWND) -> u32 {
+    made_by(h).0
+}
+
+/// The top-level window around a window (itself when it is one).
+pub fn root_of(raw: i64) -> i64 {
+    // SAFETY: a plain query; a stale handle yields null.
+    unsafe { GetAncestor(hwnd(raw as isize), GA_ROOT) }.0 as i64
+}
+
+fn title(h: HWND) -> String {
+    let mut buf = [0u16; 512];
+    // SAFETY: buf is a valid out buffer. For another process's window this
+    // reads the caption Windows keeps; it does not wait for the app.
+    let n = unsafe { GetWindowTextW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
 unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
@@ -172,11 +202,16 @@ fn raw_window(h: HWND) -> RawWindow {
             let _ = GetWindowRect(h, &mut r);
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        let root = GetAncestor(h, GA_ROOTOWNER);
         let class = class_name(h);
-        let pid = pid_of(h);
+        let (pid, thread) = made_by(h);
         RawWindow {
             hwnd: h.0 as isize,
             pid,
+            thread,
+            title: title(h),
+            root: if root.0.is_null() { h.0 } else { root.0 } as isize,
             hosted: hosted(h, &class),
             frame_host: frame_host(pid, &class),
             class,
@@ -184,14 +219,57 @@ fn raw_window(h: HWND) -> RawWindow {
             cloaked,
             iconic: IsIconic(h).as_bool(),
             tool: ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0,
+            noactivate: ex & WS_EX_NOACTIVATE.0 != 0,
+            popup: style & WS_POPUP.0 != 0,
             bounds: [r.left, r.top, r.right, r.bottom],
         }
     }
 }
 
+/// Every process as pid -> (parent pid, image name).
+fn parents() -> HashMap<u32, (u32, String)> {
+    let mut out = HashMap::new();
+    // SAFETY: the snapshot handle is closed by Process; the entry is sized.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map(Process) else {
+            return out;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot.0, &mut e);
+        while more.is_ok() {
+            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            let name = String::from_utf16_lossy(&e.szExeFile[..n]);
+            out.insert(e.th32ProcessID, (e.th32ParentProcessID, name));
+            more = Process32NextW(snapshot.0, &mut e);
+        }
+    }
+    out
+}
+
+/// The programs momodive was started from; they do not change while it runs.
+fn hosts() -> &'static HashSet<u32> {
+    static HOSTS: OnceLock<HashSet<u32>> = OnceLock::new();
+    HOSTS.get_or_init(|| winlist::ancestors(std::process::id(), &parents(), &start_time))
+}
+
 /// Visible top-level windows with their app instance, topmost first.
-pub fn windows() -> Vec<(isize, WindowInfo)> {
-    winlist::window_infos(&raw_windows(), &start_time)
+pub fn windows() -> Vec<WindowInfo> {
+    // SAFETY: a plain query.
+    let foreground = unsafe { GetForegroundWindow() }.0 as isize;
+    let start = memo_start_time();
+    let image = memo_image_path();
+    winlist::window_infos(
+        &raw_windows(),
+        foreground,
+        &winlist::Processes {
+            start_time: &start,
+            image: &image,
+            hosts: hosts(),
+        },
+    )
 }
 
 /// The real process probe for the frame guard.

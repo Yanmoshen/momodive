@@ -354,10 +354,7 @@ mod tests {
     fn a_store_app_is_its_own_process_not_the_frame_host() {
         let mut w = raw(1, 50, [0, 0, 100, 100]);
         w.class = FRAME_HOST_CLASS.into();
-        w.hosted = vec![
-            ("Other".into(), 50, 7),
-            (CORE_WINDOW_CLASS.into(), 60, 8),
-        ];
+        w.hosted = vec![("Other".into(), 50, 7), (CORE_WINDOW_CLASS.into(), 60, 8)];
         assert_eq!(owner(&w), (50, 1), "another program registered that class");
         w.frame_host = true;
         assert_eq!(owner(&w), (60, 8));

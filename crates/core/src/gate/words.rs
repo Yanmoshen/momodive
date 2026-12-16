@@ -144,7 +144,18 @@ mod tests {
         ] {
             assert!(risky(t), "{t}");
         }
-        for t in ["", "postcard", "payload", "Deleted Items", "Paid", "spending", "암호화", "搜索", "Save", "pagó"] {
+        for t in [
+            "",
+            "postcard",
+            "payload",
+            "Deleted Items",
+            "Paid",
+            "spending",
+            "암호화",
+            "搜索",
+            "Save",
+            "pagó",
+        ] {
             assert!(!risky(t), "{t}");
         }
     }

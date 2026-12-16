@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::UserEvent;
+use momodive_core::backend::UserInput;
+use momodive_core::safety::UserEvent;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -57,6 +58,27 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// The engine's view of it: the hooks are installed only while the agent works.
+#[derive(Default)]
+pub struct WinUser {
+    monitor: Option<Monitor>,
+}
+
+impl UserInput for WinUser {
+    fn start(&mut self) -> Result<(), String> {
+        if self.monitor.is_none() {
+            self.monitor = Some(Monitor::start()?);
+        }
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.monitor = None;
+    }
+    fn drain(&mut self) -> Vec<UserEvent> {
+        self.monitor.as_ref().map(Monitor::drain).unwrap_or_default()
+    }
+}
+
 pub struct Monitor {
     rx: Receiver<UserEvent>,
     thread: u32,
@@ -71,7 +93,7 @@ impl Monitor {
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
         std::thread::Builder::new()
-            .name("freefall-input-monitor".into())
+            .name("momodive-input-monitor".into())
             .spawn(move || {
                 // SAFETY: hooks are installed and removed on this thread, which
                 // runs the message loop they need.

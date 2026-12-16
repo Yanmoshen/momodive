@@ -374,7 +374,14 @@ mod tests {
         assert_eq!(parse("rightclick 1 2").unwrap(), parse("click 1 2 right").unwrap());
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
         assert_eq!(parse("scroll 5 6 0 -3").unwrap().point(), Some((5, 6)));
-        for bad in ["click", "click 1", "click 1 two", "click 1 2 sideways", "move 1e3 2", "click 99999999999 1"] {
+        for bad in [
+            "click",
+            "click 1",
+            "click 1 two",
+            "click 1 2 sideways",
+            "move 1e3 2",
+            "click 99999999999 1",
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
@@ -385,10 +392,31 @@ mod tests {
         assert_eq!(parse("click #3").unwrap(), Line::PressElement { n: 3 });
         assert_eq!(parse("focus #9").unwrap().element(), Some(9));
         let text = String::from("Jev");
-        assert_eq!(parse(r#"type #2 "Jev""#).unwrap(), Line::TypeElement { n: 2, text: text.clone() });
+        assert_eq!(
+            parse(r#"type #2 "Jev""#).unwrap(),
+            Line::TypeElement {
+                n: 2,
+                text: text.clone()
+            }
+        );
         assert_eq!(parse(r#"set #2 "Jev""#).unwrap(), Line::SetElement { n: 2, text });
-        assert_eq!(parse(r#"set #2 """#).unwrap(), Line::SetElement { n: 2, text: String::new() });
-        for bad in ["press #0", "press #3 left", "rightclick #3", "type #2 Jev", "type #2 \"\"", "set 3 \"a\"", "focus 3", "press #3x"] {
+        assert_eq!(
+            parse(r#"set #2 """#).unwrap(),
+            Line::SetElement {
+                n: 2,
+                text: String::new()
+            }
+        );
+        for bad in [
+            "press #0",
+            "press #3 left",
+            "rightclick #3",
+            "type #2 Jev",
+            "type #2 \"\"",
+            "set 3 \"a\"",
+            "focus 3",
+            "press #3x",
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
@@ -417,7 +445,12 @@ mod tests {
         assert_eq!(keys("press shift+delete"), ["shift", "forwarddelete"]);
         assert_eq!(keys("press backspace"), ["delete"]);
         assert_eq!(parse("hold Ctrl").unwrap(), Line::Hold { key: "control".into() });
-        assert_eq!(parse("hold mouse").unwrap(), Line::Hold { key: "mouse_left".into() });
+        assert_eq!(
+            parse("hold mouse").unwrap(),
+            Line::Hold {
+                key: "mouse_left".into()
+            }
+        );
         assert_eq!(parse("release all").unwrap(), Line::Release { key: "all".into() });
         for bad in ["press", "press ctrl+nope", "hold all", "hold mouse up", "press +"] {
             assert!(parse(bad).is_err(), "{bad}");
@@ -427,7 +460,14 @@ mod tests {
     #[test]
     fn waits_and_unknown_verbs() {
         assert_eq!(parse("wait 250").unwrap(), Line::Wait { ms: 250 });
-        for bad in ["wait 10001", "wait -1", "", "open \"Notepad\"", "say \"hi\"", "clicks 1 2"] {
+        for bad in [
+            "wait 10001",
+            "wait -1",
+            "",
+            "open \"Notepad\"",
+            "say \"hi\"",
+            "clicks 1 2",
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
