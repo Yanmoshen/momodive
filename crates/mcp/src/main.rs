@@ -9,7 +9,6 @@ compile_error!("momodive runs on Windows only");
 
 mod rpc;
 mod server;
-mod tasks;
 mod tools;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -21,7 +20,7 @@ const HELP: &str = "momodive is an MCP server: Codex or Claude Code starts it an
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        None => rpc::serve(&server::Server::new()),
+        None => rpc::serve(&server::Server::new(momodive_windows::win::service())),
         Some("--version" | "-V") => println!("momodive {}", env!("CARGO_PKG_VERSION")),
         Some(_) => println!("{HELP}"),
     }

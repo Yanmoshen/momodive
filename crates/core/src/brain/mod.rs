@@ -107,7 +107,7 @@ impl Status {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Outcome {
     pub status: Status,
     /// What the model says it did or asks.

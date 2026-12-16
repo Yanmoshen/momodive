@@ -79,7 +79,7 @@ env_vars = ["OPENROUTER_API_KEY"]
 
 | 目录 | 内容 |
 |---|---|
-| `crates/core` | 核心：命令解析、执行、规划循环、模型接口，不直接调用系统 |
+| `crates/core` | 核心：命令解析、执行、规划循环、模型接口，不直接调用系统。`service.rs` 是给 MCP 和桌面应用共用的入口 |
 | `crates/windows` | Windows 部分：截图、界面元素读取、后台和真实输入、网络请求 |
 | `crates/mcp` | MCP 服务，程序名 `momodive` |
 

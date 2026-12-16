@@ -2,7 +2,9 @@
 //! and input to the thread that made them, so every front end sends its work
 //! there and waits for the answer.
 
+use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::engine::Engine;
@@ -16,6 +18,7 @@ type Job = Box<dyn FnOnce(&mut Engine) + Send>;
 #[derive(Clone)]
 pub struct Worker {
     jobs: Sender<Job>,
+    thread: Arc<JoinHandle<()>>,
 }
 
 impl Worker {
@@ -23,7 +26,7 @@ impl Worker {
     pub fn start(build: impl FnOnce() -> Result<Engine, String> + Send + 'static) -> Result<Worker, String> {
         let (jobs, work) = channel::<Job>();
         let (ready, built) = channel::<Result<(), String>>();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("momodive-engine".into())
             .spawn(move || {
                 let mut engine = match build() {
@@ -56,7 +59,15 @@ impl Worker {
             })
             .map_err(|e| format!("engine thread: {e}"))?;
         built.recv().map_err(|_| "the engine stopped while starting")??;
-        Ok(Worker { jobs })
+        Ok(Worker {
+            jobs,
+            thread: Arc::new(thread),
+        })
+    }
+
+    /// False once the engine has stopped, by a panic.
+    pub fn alive(&self) -> bool {
+        !self.thread.is_finished()
     }
 
     /// Queue work for the engine. `done` gets the result on the engine's

@@ -65,13 +65,6 @@ impl Requests {
             flag.store(true, Ordering::SeqCst);
         }
     }
-
-    /// Stop what is being done. Every call still gets its answer.
-    pub fn stop(&self) {
-        for flag in lock(&self.active).values() {
-            flag.store(true, Ordering::SeqCst);
-        }
-    }
 }
 
 /// The answer to one tool call. Dropped without one (the engine stopped), it

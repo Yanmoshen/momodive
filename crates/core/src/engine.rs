@@ -35,6 +35,9 @@ pub const SETTLE_MIN: Duration = Duration::from_millis(200);
 const SETTLE_STEP: Duration = Duration::from_millis(150);
 /// and no longer than this (Freefall's `app_response_timeout_s`).
 pub const SETTLE_MAX: Duration = Duration::from_millis(1500);
+/// Why [`Mode::Drive`] is refused.
+pub const REAL_INPUT_OFF: &str = "real mouse and keyboard input is off. Work in background mode, or ask the user to \
+                                  turn it on in momodive's settings (\"real_input\": true)";
 const WAIT_SLICE: Duration = Duration::from_millis(20);
 
 /// One look at a window.
@@ -166,6 +169,8 @@ pub struct Engine {
     arbiter: InputArbiter,
     watching: bool,
     settle: (Duration, Duration),
+    /// Keys and buttons let go since [`Engine::take_released`].
+    released: Vec<String>,
     /// The user allowed real mouse and keyboard input ([`Mode::Drive`]).
     pub real_input: bool,
     /// The check for dangerous lines. `None`: every line runs.
@@ -182,6 +187,7 @@ impl Engine {
             arbiter: InputArbiter::new(),
             watching: false,
             settle: (SETTLE_MIN, SETTLE_MAX),
+            released: Vec::new(),
             real_input: false,
             gate: None,
         }
@@ -350,11 +356,7 @@ impl Engine {
             return Err("the window now belongs to another app; call list_windows".into());
         }
         if mode == Mode::Drive && !self.real_input {
-            return Err(
-                "real mouse and keyboard input is off. Work in background mode, or ask the user to turn it on \
-                        in momodive's settings (\"real_input\": true)"
-                    .into(),
-            );
+            return Err(REAL_INPUT_OFF.into());
         }
         let batch = Batch {
             observation,
@@ -547,8 +549,13 @@ impl Engine {
 
     /// Let go of every key and button the agent holds, as a stop does: a held
     /// mouse button goes back to where it went down first.
-    pub fn release_input(&mut self) -> Vec<String> {
-        self.b.input.let_go().unwrap_or_default()
+    pub fn release_input(&mut self) {
+        self.released.extend(self.b.input.let_go().unwrap_or_default());
+    }
+
+    /// What was let go of since the last call, by a stop or a failed line.
+    pub fn take_released(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.released)
     }
 
     /// Keys and buttons the agent holds down now.

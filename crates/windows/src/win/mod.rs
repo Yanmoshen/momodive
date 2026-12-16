@@ -9,7 +9,11 @@ pub mod jpeg;
 pub mod monitor;
 pub mod probe;
 
+use std::sync::Arc;
+
+use momodive_core::Service;
 use momodive_core::backend::Backends;
+use momodive_core::engine::Engine;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -37,4 +41,15 @@ pub fn backends() -> Result<Backends, String> {
         user: Box::new(monitor::WinUser::default()),
         probe: Box::new(probe::WinProbe),
     })
+}
+
+/// momodive on this computer: what every front end starts with.
+pub fn service() -> Service {
+    Service::new(
+        || {
+            init()?;
+            Ok(Engine::new(backends()?))
+        },
+        Arc::new(http::WinHttp::default()),
+    )
 }
