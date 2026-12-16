@@ -1,0 +1,15 @@
+{
+  "models": {
+    "planner": {
+      "base_url": "https://openrouter.ai/api/v1",
+      "model": "google/gemini-3.1-flash-lite",
+      "api_key_env": "OPENROUTER_API_KEY"
+    },
+    "decider": {
+      "base_url": "https://openrouter.ai/api/v1",
+      "model": "google/gemini-3.1-flash-lite",
+      "api_key_env": "OPENROUTER_API_KEY"
+    }
+  },
+  "real_input": false
+}

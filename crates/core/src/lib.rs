@@ -14,6 +14,7 @@ pub mod fakes;
 pub mod gate;
 pub mod keynames;
 pub mod lines;
+pub mod model;
 pub mod plan;
 pub mod privacy;
 pub mod pycompat;

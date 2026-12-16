@@ -1,1 +1,7 @@
 /target
+
+# Local settings hold API keys. Never commit them.
+config.json
+*.local.json
+.env
+.env.*
