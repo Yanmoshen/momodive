@@ -20,9 +20,10 @@
 //! Anything else Python-only (backreferences, named groups, `\W`, `\S`, `\D`, `\B`)
 //! is refused with a panic at first use, which every test hits: a new
 //! construct in the Python patterns fails the build's tests, never silently.
-//! Freefall checks the same translation against Python on every letter.
+//! `tests/parity.rs` compares every letter's case folding and the whole
+//! patterns on every code point of the sweep with Python's verdicts.
 
-use super::pyclass::{DIGIT, SPACE, WORD};
+use crate::pyclass::{DIGIT, SPACE, WORD};
 
 /// Python's case-insensitive `i`: i, I, İ (U+0130), ı (U+0131).
 const FOLD_I: &str = "(?-i:[iI\u{130}\u{131}])";

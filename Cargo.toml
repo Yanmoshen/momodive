@@ -1,7 +1,7 @@
 # momodive: an MCP server that lets Codex and Claude Code operate Windows apps.
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/windows", "crates/mcp"]
+members = ["crates/pycompat", "crates/lines", "crates/core", "crates/windows", "crates/mcp"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,9 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+# From Freefall's Rust brain (clients/brain), as it is there.
+momodive-pycompat = { path = "crates/pycompat" }
+momodive-lines = { path = "crates/lines" }
 momodive-core = { path = "crates/core" }
 momodive-windows = { path = "crates/windows" }
 serde = { version = "1.0.230", features = ["derive"] }

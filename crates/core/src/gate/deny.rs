@@ -4,7 +4,7 @@
 //! `freefall/safety/gate.py`.
 //!
 //! The patterns are Python's own (`pypatterns.rs`), translated by
-//! [`crate::pycompat::pattern`]
+//! [`momodive_pycompat::pattern`]
 //! and run on fancy-regex, which backtracks like Python's `re`. fancy-regex
 //! stops after a backtrack limit; a search that hits it, or any other engine
 //! error, denies (fails closed).
@@ -14,8 +14,8 @@ use std::sync::OnceLock;
 use fancy_regex::{Regex as Fancy, RegexBuilder};
 use regex::{Captures, Regex};
 
-use crate::pycompat::pattern::{Flags, translate};
-use crate::pycompat::pyclass::WORD;
+use momodive_pycompat::pattern::{Flags, translate};
+use momodive_pycompat::pyclass::WORD;
 
 use super::pypatterns;
 

@@ -2,7 +2,7 @@
 //! `cmd+shift+t` combos. Port of `freefall/act/keys.py` (names only;
 //! the macOS key codes stay with the clients).
 
-use crate::pycompat::text::{len, lower, strip};
+use momodive_pycompat::text::{len, lower, strip};
 
 /// Every canonical key name (the keys of `KEY_CODES` in keys.py).
 pub const KEY_NAMES: &[&str] = &[

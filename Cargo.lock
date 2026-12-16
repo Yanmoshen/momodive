@@ -335,9 +335,26 @@ name = "momodive-core"
 version = "0.1.0"
 dependencies = [
  "fancy-regex",
+ "momodive-lines",
+ "momodive-pycompat",
  "regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "momodive-lines"
+version = "0.1.0"
+dependencies = [
+ "momodive-pycompat",
+ "serde_json",
+]
+
+[[package]]
+name = "momodive-pycompat"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex",
 ]
 
 [[package]]

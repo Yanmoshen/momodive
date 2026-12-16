@@ -18,7 +18,6 @@ pub mod lines;
 pub mod model;
 pub mod plan;
 pub mod privacy;
-pub mod pycompat;
 pub mod safety;
 pub mod service;
 pub mod types;
