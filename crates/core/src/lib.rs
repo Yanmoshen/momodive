@@ -1,0 +1,25 @@
+//! momodive's shared core. Every front end (the MCP server now, the desktop
+//! app later) drives the same [`engine::Engine`]: one command grammar, one
+//! safety gate, one privacy scope, one execution path.
+//!
+//! Nothing here calls the OS. The real capture, accessibility and input sit
+//! behind the traits in [`backend`]; [`fakes`] implements them for tests.
+//!
+//! Derived from the Rust clients and brain of Freefall (MIT),
+//! <https://github.com/walidboulanouar/freefall>.
+
+pub mod backend;
+pub mod engine;
+pub mod fakes;
+pub mod gate;
+pub mod keynames;
+pub mod lines;
+pub mod plan;
+pub mod privacy;
+pub mod pycompat;
+pub mod safety;
+pub mod types;
+pub mod worker;
+
+pub use engine::{ActReport, ActRequest, Answer, Ask, Engine, LineResult, Observation};
+pub use types::{AxElement, Mode};

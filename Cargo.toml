@@ -1,0 +1,34 @@
+# momodive: an MCP server that lets Codex and Claude Code operate Windows apps.
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/windows"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+momodive-core = { path = "crates/core" }
+momodive-windows = { path = "crates/windows" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Deny patterns: regex for the linear-time parts, fancy-regex for look-around
+# and possessive groups (with a backtrack limit; hitting it denies).
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode", "perf"] }
+fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode", "perf"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# The deny patterns are slow unoptimized; keep the tests quick.
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3

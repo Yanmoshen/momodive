@@ -1,0 +1,13 @@
+[package]
+name = "momodive-core"
+description = "momodive's shared core: command lines, safety checks, privacy scope and the engine that runs them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
