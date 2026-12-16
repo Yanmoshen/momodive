@@ -36,7 +36,7 @@ momodive is an MCP server, in Rust, that lets Codex and Claude Code see and oper
 
 ## 安装
 
-目前只能自己编译。需要 Windows 10 或 11（x64）、Rust 1.88 以上和 Visual Studio 的 C++ 生成工具。
+目前只能自己编译。需要 Windows 10 或 11（x64）、Rust 1.89 以上和 Visual Studio 的 C++ 生成工具。
 
 ```powershell
 git clone https://github.com/Yanmoshen/momodive

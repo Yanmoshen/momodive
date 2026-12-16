@@ -45,7 +45,7 @@ pub fn backends() -> Result<Backends, String> {
 
 /// momodive on this computer: what every front end starts with.
 pub fn service() -> Service {
-    Service::new(
+    Service::exclusive(
         || {
             init()?;
             Ok(Engine::new(backends()?))

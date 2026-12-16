@@ -8,6 +8,7 @@
 //! Derived from the Rust clients and brain of Freefall (MIT),
 //! <https://github.com/walidboulanouar/freefall>.
 
+pub mod acting;
 pub mod backend;
 pub mod brain;
 pub mod engine;

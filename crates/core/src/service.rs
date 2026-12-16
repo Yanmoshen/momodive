@@ -13,6 +13,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::acting;
 use crate::backend::Frame;
 use crate::brain::{self, Models, Outcome, Status};
 use crate::engine::{ActReport, ActRequest, Engine, Observation, REAL_INPUT_OFF};
@@ -89,6 +90,8 @@ struct Inner {
     ended: Condvar,
     /// The flags of calls that can be stopped, besides tasks.
     active: Mutex<Vec<Arc<AtomicBool>>>,
+    /// Runs that post input hold the per-user acting lock.
+    exclusive: bool,
 }
 
 /// Cheap to clone; every clone is the same service.
@@ -104,6 +107,24 @@ impl Service {
     /// `build` makes the engine, on the engine's own thread. It runs at the
     /// first call that needs the engine, and again should the engine stop.
     pub fn new(build: impl Fn() -> Result<Engine, String> + Send + Sync + 'static, http: Arc<dyn Http>) -> Service {
+        Service::make(build, http, false)
+    }
+
+    /// As [`Service::new`], and a run that posts input holds the per-user
+    /// acting lock ([`crate::acting`]), so two momodive processes never act
+    /// at once. What the real front ends use.
+    pub fn exclusive(
+        build: impl Fn() -> Result<Engine, String> + Send + Sync + 'static,
+        http: Arc<dyn Http>,
+    ) -> Service {
+        Service::make(build, http, true)
+    }
+
+    fn make(
+        build: impl Fn() -> Result<Engine, String> + Send + Sync + 'static,
+        http: Arc<dyn Http>,
+        exclusive: bool,
+    ) -> Service {
         Service(Arc::new(Inner {
             build: Arc::new(build),
             http,
@@ -111,6 +132,7 @@ impl Service {
             tasks: Mutex::default(),
             ended: Condvar::new(),
             active: Mutex::default(),
+            exclusive,
         }))
     }
 
@@ -148,7 +170,10 @@ impl Service {
         let real_input = mode == Mode::Drive && Config::load()?.real_input();
         lock(&self.0.active).push(cancel.clone());
         let flag = cancel.clone();
+        let exclusive = self.0.exclusive;
         let report = self.on_engine(move |engine| {
+            // Held until the batch and its settle are over.
+            let _acting = if exclusive { acting::hold(mode)? } else { None };
             engine.real_input = real_input;
             let request = ActRequest {
                 observation,
@@ -194,6 +219,8 @@ impl Service {
         if mode == Mode::Drive && !real_input {
             return Err(REAL_INPUT_OFF.into());
         }
+        // Held for the whole task, model calls included.
+        let acting = if self.0.exclusive { acting::hold(mode)? } else { None };
         let worker = self.worker()?;
         let cancel = Arc::new(AtomicBool::new(false));
         let id = self.add_task(window, &text, mode, cancel.clone())?;
@@ -203,6 +230,7 @@ impl Service {
         };
         worker.call(
             move |engine| {
+                let _acting = acting;
                 engine.real_input = real_input;
                 engine.take_released();
                 let task = brain::Task {
