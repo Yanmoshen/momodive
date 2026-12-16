@@ -1,0 +1,14 @@
+[package]
+name = "momodive"
+description = "MCP server that lets Codex and Claude Code see and operate Windows apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+momodive-core.workspace = true
+momodive-windows.workspace = true
+serde.workspace = true
+serde_json.workspace = true

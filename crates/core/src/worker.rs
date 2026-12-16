@@ -68,6 +68,6 @@ impl Worker {
     ) -> Result<(), String> {
         self.jobs
             .send(Box::new(move |engine| done(work(engine))))
-            .map_err(|_| "the engine has stopped; restart momodive".into())
+            .map_err(|_| "the engine has stopped; try again".into())
     }
 }

@@ -81,8 +81,8 @@ impl Refusal {
         match self {
             Refusal::Gone => "the window is closed; call list_windows again",
             Refusal::Minimized => {
-                "the window is minimized, so there is nothing to see; call observe with restore: true to show it \
-                 without bringing it to the front"
+                "the window is minimized, so there is nothing to see; restore_window shows it without bringing it to the \
+                 front"
             }
             Refusal::Hidden => "the window is not visible (it may be on another virtual desktop)",
         }

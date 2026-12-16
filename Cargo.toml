@@ -1,7 +1,7 @@
 # momodive: an MCP server that lets Codex and Claude Code operate Windows apps.
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/windows"]
+members = ["crates/core", "crates/windows", "crates/mcp"]
 
 [workspace.package]
 version = "0.1.0"
