@@ -124,6 +124,11 @@ impl Url {
         }
     }
 
+    /// Same scheme, host and port: a key for one is a key for the other.
+    pub fn same_server(&self, other: &Url) -> bool {
+        self.secure == other.secure && self.host == other.host && self.port == other.port
+    }
+
     pub fn loopback(&self) -> bool {
         let host = self.host.trim_matches(['[', ']']).trim_end_matches('.');
         host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
@@ -151,7 +156,7 @@ pub struct ModelConfig {
     pub extra_body: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ModelFile {
     base_url: String,
@@ -182,10 +187,38 @@ struct Models {
     decider: ModelFile,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Config {
     file: File,
     env: BTreeMap<String, String>,
+}
+
+/// The names of the variables only: their values may be keys.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("file", &self.file)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+/// `extra_body` by its names only: a server may want a token there.
+impl fmt::Debug for ModelFile {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("ModelFile")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key)
+            .field("api_key_env", &self.api_key_env)
+            .field("coordinates", &self.coordinates)
+            .field("max_tokens", &self.max_tokens)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field("think", &self.think)
+            .field("extra_body", &self.extra_body.keys().collect::<Vec<_>>())
+            .field("same_as_planner", &self.same_as_planner)
+            .finish()
+    }
 }
 
 /// Where the settings file is.
@@ -349,10 +382,11 @@ impl Config {
                  screenshots unencrypted; use https://, or set MOMODIVE_ALLOW_CLEARTEXT_BASE_URL=1"
             ));
         }
+        let key = self.key(role, file, &url)?;
         Ok(Some(ModelConfig {
             url,
             model,
-            key: self.key(role, file)?,
+            key,
             space: match file.coordinates.trim() {
                 "" | "auto" => None,
                 "pixels" => Some(Space::Pixels),
@@ -367,10 +401,21 @@ impl Config {
     }
 
     /// The role's own variable, then the one the file names, then the file.
-    fn key(&self, role: Role, file: &ModelFile) -> Result<Secret, String> {
+    /// A key from the file is for the file's server: when a variable sends
+    /// the role to another server, the key is not sent there.
+    fn key(&self, role: Role, file: &ModelFile, url: &Url) -> Result<Secret, String> {
         let name = role.name();
+        let from_file = !file.api_key_env.trim().is_empty() || !file.api_key.expose().trim().is_empty();
+        let moved = self.env.contains_key(&env_name(role, "BASE_URL"))
+            && Url::parse(&file.base_url).map_or(true, |own| !own.same_server(url));
         let key = if let Some(key) = self.env.get(&env_name(role, "API_KEY")) {
             key.as_str()
+        } else if moved && from_file {
+            let (var, key) = (env_name(role, "BASE_URL"), env_name(role, "API_KEY"));
+            return Err(format!(
+                "{var} sends the {name} model to another server than models.{name}.base_url, so the key in the \
+                 settings file is not sent there; set {key} for that server"
+            ));
         } else if !file.api_key_env.trim().is_empty() {
             let from = file.api_key_env.trim();
             self.env.get(from).map(String::as_str).ok_or_else(|| {
@@ -470,6 +515,28 @@ mod tests {
         );
         let missing = std::env::temp_dir().join("momodive-no-such-dir").join("config.json");
         assert_eq!(read_settings(&missing).unwrap(), "");
+    }
+
+    #[test]
+    fn a_key_from_the_file_stays_with_the_file_s_server() {
+        let file = r#"{"models": {"planner": {"base_url": "https://a.example/v1", "model": "m", "api_key": "sk-file-key-123"}}}"#;
+        let c = |pairs: &[(&str, &str)]| Config::parse(file, env(pairs)).unwrap().model(Role::Planner);
+        let same = c(&[("MOMODIVE_PLANNER_BASE_URL", "https://a.example/v2")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(same.key.expose(), "sk-file-key-123");
+        let e = c(&[("MOMODIVE_PLANNER_BASE_URL", "https://b.example/v1")]).unwrap_err();
+        assert!(e.contains("MOMODIVE_PLANNER_API_KEY") && !e.contains("sk-file"), "{e}");
+        let own = c(&[
+            ("MOMODIVE_PLANNER_BASE_URL", "https://b.example/v1"),
+            ("MOMODIVE_PLANNER_API_KEY", "sk-env-key-456"),
+        ]);
+        assert_eq!(own.unwrap().unwrap().key.expose(), "sk-env-key-456");
+        let shown = format!(
+            "{:?}",
+            Config::parse(file, env(&[("MOMODIVE_PLANNER_API_KEY", "sk-env-key-456")]))
+        );
+        assert!(!shown.contains("sk-env") && !shown.contains("sk-file"), "{shown}");
     }
 
     #[test]

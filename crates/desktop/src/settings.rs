@@ -308,7 +308,7 @@ pub fn address(text: &str, what: &str) -> Result<Url, String> {
 }
 
 fn same_server(a: &Url, b: &Url) -> bool {
-    a.secure == b.secure && a.host == b.host && a.port == b.port
+    a.same_server(b)
 }
 
 const NEW_KEY: &str = "服务地址换了。为了不把密钥发到别的地方，请重新填写这个服务的密钥。";
@@ -361,8 +361,14 @@ impl Doc {
                 .ok()
                 .filter(|v| !v.trim().is_empty())
         };
-        let url = var("BASE_URL").unwrap_or_else(|| self.text_field(role, ADDRESS));
+        let own = self.text_field(role, ADDRESS);
+        let url = Url::parse(&var("BASE_URL").unwrap_or_else(|| own.clone())).ok()?;
+        // A key in the file is for the file's server only, as momodive has it.
+        let moved = Url::parse(&own).map_or(true, |own| !own.same_server(&url));
         let key = var("API_KEY").unwrap_or_else(|| {
+            if moved {
+                return String::new();
+            }
             let from = self.text_field(role, KEY_ENV);
             if from.is_empty() {
                 self.text_field(role, KEY)
@@ -370,7 +376,7 @@ impl Doc {
                 std::env::var(from).unwrap_or_default()
             }
         });
-        Some((Url::parse(&url).ok()?, Secret::new(key.trim())))
+        Some((url, Secret::new(key.trim())))
     }
 }
 

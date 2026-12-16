@@ -88,7 +88,6 @@ fn a_key_never_shows_in_debug_output_or_errors() {
 }
 
 #[test]
-#[ignore = "bug: Config's derived Debug prints its copy of the environment, keys included"]
 fn a_key_from_the_environment_never_shows_in_the_settings_debug_output() {
     for pairs in [
         [("MOMODIVE_PLANNER_API_KEY", KEY), ("UNRELATED", "x")],
@@ -172,11 +171,13 @@ fn a_missing_file_is_fine_unless_it_was_named() {
     }
     assert_eq!(Config::path().unwrap(), appdata.join("momodive").join("config.json"));
     assert!(Config::load().is_ok(), "no file in %APPDATA%");
+    // A named file that is not there yet means nothing is set: the desktop
+    // app's first run, which then creates it there.
     let named = scratch("missing.json");
     unsafe { std::env::set_var("MOMODIVE_CONFIG", &named) };
-    let e = Config::load().unwrap_err();
-    assert!(e.contains("cannot be read"), "{e}");
-    assert!(!e.contains("momodive-check-config"), "no path in the message: {e}");
+    let c = Config::load().unwrap();
+    assert!(c.model(Role::Planner).unwrap().is_none());
+    assert!(c.model(Role::Decider).unwrap().is_none());
     unsafe { std::env::set_var("MOMODIVE_CONFIG", "") };
     assert_eq!(Config::path().unwrap(), appdata.join("momodive").join("config.json"));
 }
