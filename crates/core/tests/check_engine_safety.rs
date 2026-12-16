@@ -160,7 +160,6 @@ fn esc_twice_between_batches_lets_go_of_what_the_agent_holds() {
 }
 
 #[test]
-#[ignore = "possible bug: going idle stops the Esc monitor while the agent still holds a key"]
 fn idling_never_leaves_a_key_down_without_the_monitor() {
     let (mut engine, f) = bench();
     let cancel = AtomicBool::new(false);

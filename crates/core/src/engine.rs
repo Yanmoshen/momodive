@@ -628,9 +628,11 @@ impl Engine {
         self.arbiter.kill.reset();
     }
 
-    /// Nothing was asked for a while: stop watching and capturing.
+    /// Nothing was asked for a while: stop watching and capturing. Without
+    /// the monitor Esc twice cannot be seen, so nothing stays held.
     pub fn idle(&mut self) {
         if self.watching {
+            self.release_input();
             self.b.user.stop();
             self.watching = false;
         }
