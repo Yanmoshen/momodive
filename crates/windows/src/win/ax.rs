@@ -235,7 +235,7 @@ impl Accessibility for WinAx {
         let live = self
             .store
             .get(element.handle)
-            .ok_or("the element is gone; observe the window again")?;
+            .ok_or("stale_target: the element is gone; observe the window again")?;
         // SAFETY: a live element of the target; a closed one fails harmlessly.
         let secret = unsafe { live.CurrentIsPassword() }.map(|b| b.as_bool()).unwrap_or(true);
         if secret {

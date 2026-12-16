@@ -21,5 +21,6 @@ pub mod safety;
 pub mod types;
 pub mod worker;
 
-pub use engine::{ActReport, ActRequest, Answer, Ask, Engine, LineResult, Observation};
+pub use engine::{ActReport, ActRequest, Batch, Engine, LineResult, Observation};
+pub use gate::guard::{Answer, Approver, Ask, Guard};
 pub use types::{AxElement, Mode};

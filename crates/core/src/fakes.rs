@@ -35,6 +35,8 @@ pub struct State {
     pub activated: u32,
     pub grabs: u32,
     pub user: Vec<UserEvent>,
+    /// What the user does during the next `act` or `post`.
+    pub next_user: Vec<UserEvent>,
     pub watching: bool,
     /// Make the next post stop after this many events, as Windows may.
     pub fail_after: Option<usize>,
@@ -98,6 +100,8 @@ impl Fakes {
         if let Some(t) = s.next_tree.take() {
             s.tree = t;
         }
+        let user = std::mem::take(&mut s.next_user);
+        s.user.extend(user);
     }
 
     fn release_with(&self, ups: Vec<PlannedEvent>) -> Vec<String> {

@@ -1,22 +1,25 @@
-//! The engine: look at a window, run lines in it.
+//! The engine: look at a window, run lines in it. Freefall's `session.rs`
+//! without the socket: one observation is its frame and element table, and a
+//! batch of lines is its command queue.
 //!
 //! Every front end goes through here. [`Engine::observe`] captures one window
 //! and reads its elements. [`Engine::act`] runs a batch of lines against an
-//! observation: each line is checked by the safety gate, asked about when it
-//! has to be, then run; the first one that fails stops the batch.
+//! observation; the first one that fails stops the batch. A planner uses the
+//! same steps one line at a time: [`Engine::begin`], [`Engine::run`],
+//! [`Engine::settled`].
 //!
 //! The engine lives on one thread (the OS backends are bound to it); see
 //! [`crate::worker`].
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::backend::{AxAction, Backends};
-use crate::gate::{self, Context, Landing, Verdict};
+use crate::backend::{AxAction, Backends, Frame};
+use crate::gate::guard::{Approver, Guard};
 use crate::lines::{self, Line};
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, Process, Table, Target, View, WindowInfo};
+use crate::privacy::{self, Table, Target, View, WindowInfo};
 use crate::safety::{Decision, InputArbiter};
 use crate::types::{AxElement, Mode, quote};
 
@@ -24,11 +27,12 @@ use crate::types::{AxElement, Mode, quote};
 const KEEP_OBSERVATIONS: usize = 16;
 /// Lines in one batch.
 pub const MAX_LINES: usize = 20;
-/// After acting, wait for the window to stop changing: at least this long,
+/// After acting, wait for the window to react and stop changing: at least
+/// this long,
 pub const SETTLE_MIN: Duration = Duration::from_millis(200);
 /// looking again this often,
 const SETTLE_STEP: Duration = Duration::from_millis(150);
-/// and no longer than this.
+/// and no longer than this (Freefall's `app_response_timeout_s`).
 pub const SETTLE_MAX: Duration = Duration::from_millis(1500);
 const WAIT_SLICE: Duration = Duration::from_millis(20);
 
@@ -63,34 +67,12 @@ pub struct ActRequest<'a> {
     /// The observation the lines were written against.
     pub observation: u32,
     pub lines: &'a [String],
-    /// What the lines are for, in one sentence. Shown to the user when
-    /// something has to be confirmed.
+    /// What the lines are for, in one sentence.
     pub purpose: &'a str,
     pub mode: Mode,
     /// Set from outside to stop the batch.
     pub cancel: &'a AtomicBool,
 }
-
-/// A question for the user.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Ask {
-    /// The window, as the user knows it: `notepad - notes.txt`.
-    pub window: String,
-    /// What is about to happen: the line and what it lands on.
-    pub action: String,
-    pub reason: String,
-    pub purpose: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answer {
-    Yes,
-    No,
-    /// There is no way to ask the user here. Never taken as a yes.
-    Unavailable,
-}
-
-pub type Approver<'a> = dyn FnMut(&Ask) -> Answer + 'a;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineResult {
@@ -115,46 +97,31 @@ impl ActReport {
     }
 }
 
-/// What has keyboard focus in a window, as far as the lines tell.
-struct Focus {
-    target: Target,
-    element: Option<AxElement>,
-    password: bool,
+/// What every line of one batch shares.
+pub struct Batch<'a> {
+    pub observation: u32,
+    pub target: Target,
+    pub mode: Mode,
+    pub purpose: &'a str,
+    pub cancel: &'a AtomicBool,
+    /// `notepad - notes.txt`
+    pub window: String,
+    pub terminal: bool,
 }
 
 pub struct Engine {
     b: Backends,
     next_id: u32,
     seen: VecDeque<Seen>,
-    focus: Option<Focus>,
-    /// Where the last pointer line went, in pixels of its observation.
-    pointer: Option<(i64, i64)>,
+    /// The newest frame handed out, to tell whether acting changed anything.
+    shown: Option<(Target, Vec<u8>)>,
     arbiter: InputArbiter,
     watching: bool,
-    /// Apps the user allowed real input in.
-    drive_allowed: HashSet<Process>,
-    /// Apps hosting the agent that the user allowed it to act in.
-    host_allowed: HashSet<Process>,
     settle: (Duration, Duration),
-}
-
-/// What every line of one batch shares.
-struct Batch<'a> {
-    req: &'a ActRequest<'a>,
-    target: Target,
-    window: String,
-    terminal: bool,
-}
-
-impl Batch<'_> {
-    fn ask(&self, action: impl Into<String>, reason: impl Into<String>) -> Ask {
-        Ask {
-            window: self.window.clone(),
-            action: action.into(),
-            reason: reason.into(),
-            purpose: self.req.purpose.to_string(),
-        }
-    }
+    /// The user allowed real mouse and keyboard input ([`Mode::Drive`]).
+    pub real_input: bool,
+    /// The check for dangerous lines. `None`: every line runs.
+    pub gate: Option<Guard>,
 }
 
 impl Engine {
@@ -163,13 +130,12 @@ impl Engine {
             b,
             next_id: 0,
             seen: VecDeque::new(),
-            focus: None,
-            pointer: None,
+            shown: None,
             arbiter: InputArbiter::new(),
             watching: false,
-            drive_allowed: HashSet::new(),
-            host_allowed: HashSet::new(),
             settle: (SETTLE_MIN, SETTLE_MAX),
+            real_input: false,
+            gate: None,
         }
     }
 
@@ -194,31 +160,32 @@ impl Engine {
     }
 
     fn find(&self, window: i64) -> Result<(Target, WindowInfo), String> {
-        let info = self
-            .b
-            .capture
-            .windows()
+        let windows = self.b.capture.windows();
+        let info = windows
             .into_iter()
             .find(|w| w.id == window)
             .ok_or_else(|| format!("there is no window {window}; call list_windows"))?;
-        let target = Target {
-            process: info.owner,
-            window,
-        };
-        Ok((target, info))
+        let process = info.owner;
+        Ok((Target { process, window }, info))
     }
 
     /// Capture a window and read its elements.
     pub fn observe(&mut self, window: i64) -> Result<Observation, String> {
         let (target, _) = self.find(window)?;
-        self.look(target)
+        self.capture_once(target)
     }
 
-    fn look(&mut self, target: Target) -> Result<Observation, String> {
+    fn grab(&mut self, view: &View) -> Result<Frame, String> {
+        let frame = self.b.capture.grab(view)?;
+        privacy::check_frame(view.target, frame.owner, self.b.probe.as_ref())?;
+        Ok(frame)
+    }
+
+    /// Live layout first, then the frame, then the elements in its pixels.
+    fn capture_once(&mut self, target: Target) -> Result<Observation, String> {
         let windows = self.b.capture.windows();
         let view = privacy::view(target, &windows, self.b.capture.screen()).map_err(|r| r.message())?;
-        let frame = self.b.capture.grab(&view)?;
-        privacy::check_frame(target, frame.owner, self.b.probe.as_ref())?;
+        let frame = self.grab(&view)?;
         let size = [frame.width, frame.height];
         let info = windows
             .iter()
@@ -245,6 +212,7 @@ impl Engine {
             password_fields: table.secure.len(),
             note,
         };
+        self.shown = Some((target, observation.jpeg.clone()));
         self.seen.push_back(Seen {
             id: self.next_id,
             target,
@@ -261,28 +229,36 @@ impl Engine {
         Ok(observation)
     }
 
+    /// A part of an observation at full resolution: `[x, y, w, h]` in pixels
+    /// of its image. For reading only; coordinates stay those of the
+    /// observation.
+    pub fn zoom(&mut self, observation: u32, rect: [i64; 4]) -> Result<Frame, String> {
+        let i = self.index(observation)?;
+        let (target, map) = (self.seen[i].target, self.seen[i].map);
+        let [fw, fh] = map.frame.map(i64::from);
+        let (x1, y1) = (rect[0].clamp(0, fw), rect[1].clamp(0, fh));
+        let x2 = rect[0].saturating_add(rect[2]).clamp(0, fw);
+        let y2 = rect[1].saturating_add(rect[3]).clamp(0, fh);
+        if x2 <= x1 || y2 <= y1 {
+            return Err("the region is outside the image".into());
+        }
+        self.same_place(i)?;
+        let windows = self.b.capture.windows();
+        let view = privacy::view(target, &windows, self.b.capture.screen()).map_err(|r| r.message())?;
+        let (sx, sy) = (map.region[2] / fw as f64, map.region[3] / fh as f64);
+        let region = [
+            map.region[0] + x1 as f64 * sx,
+            map.region[1] + y1 as f64 * sy,
+            (x2 - x1) as f64 * sx,
+            (y2 - y1) as f64 * sy,
+        ];
+        self.grab(&View { region, ..view })
+    }
+
     /// Run a batch of lines. `Err` means nothing was run.
     pub fn act(&mut self, req: &ActRequest, approve: &mut Approver) -> Result<ActReport, String> {
         let parsed = parse_all(req.lines)?;
-        let target = self.current(req.observation)?;
-        let (now, info) = self.find(target.window)?;
-        if now != target {
-            return Err("the window now belongs to another app; call list_windows".into());
-        }
-        let batch = Batch {
-            req,
-            target,
-            window: match info.title.as_str() {
-                "" => info.app.clone(),
-                title => format!("{} - {title}", info.app),
-            },
-            terminal: info.terminal,
-        };
-        self.permissions(&batch, &info, approve)?;
-        self.watch(req.mode)?;
-        if req.mode == Mode::Drive {
-            self.b.input.activate(target)?;
-        }
+        let batch = self.begin(req.observation, req.purpose, req.mode, req.cancel, approve)?;
         let mut results = Vec::new();
         for (text, line) in req.lines.iter().zip(&parsed) {
             let outcome = self.run(&batch, line, approve);
@@ -292,115 +268,118 @@ impl Engine {
                 outcome,
             });
             if failed {
-                if req.mode != Mode::DryRun {
-                    let _ = self.b.input.let_go();
-                }
                 break;
             }
         }
-        let after = if req.mode == Mode::DryRun {
-            self.look(target)
-        } else {
-            self.settled(target)
-        };
         Ok(ActReport {
             skipped: parsed.len() - results.len(),
             results,
-            after,
+            after: self.settled(&batch),
         })
     }
 
-    /// The target of an observation, which has to be the latest one of its
-    /// window: older ones show what is no longer there.
-    fn current(&self, observation: u32) -> Result<Target, String> {
-        let target = self
-            .seen
-            .iter()
-            .find(|s| s.id == observation)
-            .map(|s| s.target)
-            .ok_or_else(|| format!("there is no observation {observation}; call observe first"))?;
-        match self.seen.iter().rev().find(|s| s.target == target) {
-            Some(latest) if latest.id != observation => Err(format!(
+    /// Get ready to run lines written against an observation, which has to
+    /// be the latest one of its window: older ones show what is gone.
+    pub fn begin<'a>(
+        &mut self,
+        observation: u32,
+        purpose: &'a str,
+        mode: Mode,
+        cancel: &'a AtomicBool,
+        approve: &mut Approver,
+    ) -> Result<Batch<'a>, String> {
+        let target = self.seen[self.index(observation)?].target;
+        if let Some(latest) = self.seen.iter().rev().find(|s| s.target == target)
+            && latest.id != observation
+        {
+            return Err(format!(
                 "observation {observation} is out of date; the latest one of this window is {}",
                 latest.id
-            )),
-            _ => Ok(target),
+            ));
         }
-    }
-
-    /// What has to be allowed once before anything runs in a window.
-    fn permissions(&mut self, batch: &Batch, info: &WindowInfo, approve: &mut Approver) -> Result<(), String> {
-        let process = batch.target.process;
-        if self.arbiter.kill.stopped() {
-            permit(
-                approve,
-                &batch.ask("continue working", "you stopped momodive by pressing Esc twice"),
-            )?;
-            self.arbiter.kill.reset();
+        let (now, info) = self.find(target.window)?;
+        if now != target {
+            return Err("the window now belongs to another app; call list_windows".into());
         }
-        if info.hosts_agent && !self.host_allowed.contains(&process) {
-            permit(
-                approve,
-                &batch.ask(
-                    "work in this window",
-                    "the agent itself runs in this app, so it could answer its own permission prompts there",
-                ),
-            )?;
-            self.host_allowed.insert(process);
+        if mode == Mode::Drive && !self.real_input {
+            return Err(
+                "real mouse and keyboard input is off. Work in background mode, or ask the user to turn it on \
+                        in momodive's settings (\"real_input\": true)"
+                    .into(),
+            );
         }
-        if batch.req.mode == Mode::Drive && !self.drive_allowed.contains(&process) {
-            permit(
-                approve,
-                &batch.ask(
-                    "use your real mouse and keyboard in this app until the session ends",
-                    "it brings the window to the front and moves your pointer",
-                ),
-            )?;
-            self.drive_allowed.insert(process);
-        }
-        Ok(())
-    }
-
-    /// One line: was it stopped? where does it land? may it run? run it.
-    fn run(&mut self, batch: &Batch, line: &Line, approve: &mut Approver) -> Result<String, String> {
-        let mode = batch.req.mode;
-        self.check_stop(batch.req)?;
-        if let Line::Wait { ms } = line {
-            return self.wait(*ms, batch.req);
-        }
-        let i = self
-            .seen
-            .iter()
-            .position(|s| s.id == batch.req.observation)
-            .ok_or("the observation is gone")?;
-        let held = self.b.input.held();
-        let (verdict, what) = {
-            let on = self.landing(&self.seen[i], line)?;
-            let ctx = Context {
-                purpose: batch.req.purpose,
-                held: &held,
-                drive: mode == Mode::Drive,
-                terminal: batch.terminal,
-            };
-            let what = on.elements.first().map(|e| e.describe()).unwrap_or_default();
-            (gate::check(line, &on, &ctx), what)
+        let batch = Batch {
+            observation,
+            target,
+            mode,
+            purpose,
+            cancel,
+            window: match info.title.as_str() {
+                "" => info.app.clone(),
+                title => format!("{} - {title}", info.app),
+            },
+            terminal: info.terminal,
         };
-        match verdict {
-            Verdict::Allow => {}
-            Verdict::Deny(why) => return Err(format!("refused: {why}")),
-            // A dry run posts nothing, so there is nothing to agree to.
-            Verdict::Confirm(why) if mode == Mode::DryRun => return Ok(format!("dry run, would ask first: {why}")),
-            Verdict::Confirm(why) => {
-                permit(approve, &batch.ask(action_text(line, &what), why))?;
-                // The user may have taken a while, or pressed Esc twice meanwhile.
-                self.check_stop(batch.req)?;
+        if let Some(gate) = &mut self.gate {
+            gate.enter(&batch, &info, approve)?;
+        }
+        self.watch(mode)?;
+        // What the user did before this batch is no takeover of it.
+        self.poll_user(cancel, false)?;
+        if mode == Mode::Drive {
+            self.b.input.activate(target)?;
+        }
+        Ok(batch)
+    }
+
+    fn index(&self, observation: u32) -> Result<usize, String> {
+        self.seen
+            .iter()
+            .position(|s| s.id == observation)
+            .ok_or_else(|| format!("no_frame_mapping: there is no observation {observation}; observe first"))
+    }
+
+    /// Run one line. A failure lets go of everything the agent holds.
+    pub fn run(&mut self, batch: &Batch, line: &Line, approve: &mut Approver) -> Result<String, String> {
+        let outcome = self.execute(batch, line, approve);
+        if outcome.is_err() && batch.mode != Mode::DryRun {
+            self.release_input();
+        }
+        outcome
+    }
+
+    fn execute(&mut self, batch: &Batch, line: &Line, approve: &mut Approver) -> Result<String, String> {
+        self.poll_user(batch.cancel, batch.mode == Mode::Drive)?;
+        if let Line::Wait { ms } = line {
+            return self.wait(*ms, batch);
+        }
+        let i = self.index(batch.observation)?;
+        let what = match line.element() {
+            Some(n) => {
+                let table = &self.seen[i].table;
+                let el = table.get(n).ok_or_else(|| {
+                    let count = table.elements.len();
+                    format!("stale_target: there is no element #{n}; the observation has {count}")
+                })?;
+                el.describe()
             }
+            None => String::new(),
+        };
+        if let Some(gate) = &self.gate {
+            let held = self.b.input.held();
+            if let Some(instead) = gate.check(batch, &self.seen[i].table, line, &held, approve)? {
+                return Ok(instead);
+            }
+            // The user may have taken a while, or pressed Esc twice meanwhile.
+            self.poll_user(batch.cancel, false)?;
         }
         let how = match line.element() {
-            Some(n) => self.run_element(mode, batch.target, i, line, n)?,
-            None => self.run_raw(mode, batch.target, i, line)?,
+            Some(n) => self.run_element(batch, i, line, n)?,
+            None => self.run_raw(batch, i, line)?,
         };
-        self.remember(batch.target, i, line);
+        if let Some(gate) = &mut self.gate {
+            gate.ran(batch.target, &self.seen[i].table, line);
+        }
         Ok(if what.is_empty() {
             how.to_string()
         } else {
@@ -408,7 +387,7 @@ impl Engine {
         })
     }
 
-    fn wait(&mut self, ms: u64, req: &ActRequest) -> Result<String, String> {
+    fn wait(&mut self, ms: u64, batch: &Batch) -> Result<String, String> {
         let until = Instant::now() + Duration::from_millis(ms);
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -416,157 +395,87 @@ impl Engine {
                 return Ok(format!("waited {ms} ms"));
             }
             std::thread::sleep(left.min(WAIT_SLICE));
-            self.check_stop(req)?;
+            self.poll_user(batch.cancel, batch.mode == Mode::Drive)?;
         }
     }
 
-    /// What the line lands on in the observation.
-    fn landing<'a>(&'a self, seen: &'a Seen, line: &Line) -> Result<Landing<'a>, String> {
-        let mut on = Landing::default();
-        if let Some(n) = line.element() {
-            let count = seen.table.elements.len();
-            let el = seen
-                .table
-                .get(n)
-                .ok_or_else(|| format!("there is no element #{n}; the observation has {count}"))?;
-            on.elements.push(el);
-            return Ok(on);
+    /// Pixels only mean something while the window is where it was.
+    fn same_place(&self, i: usize) -> Result<(), String> {
+        let (_, now) = self.find(self.seen[i].target.window)?;
+        if now.rect != self.seen[i].rect {
+            return Err(
+                "stale_target: the window moved or changed size since the observation; observe it again".into(),
+            );
         }
-        let points: Vec<(i64, i64)> = match line {
-            Line::Drag { x1, y1, x2, y2 } => vec![(*x2, *y2), (*x1, *y1)],
-            // A button fires where the pointer is.
-            Line::Hold { key } | Line::Release { key } if key.starts_with("mouse") || key == "all" => {
-                self.pointer.into_iter().collect()
-            }
-            Line::Click { .. } | Line::Double { .. } | Line::Move { .. } | Line::Scroll { .. } => {
-                line.point().into_iter().collect()
-            }
-            _ => {
-                if let Some(f) = self.focus.as_ref().filter(|f| f.target == seen.target) {
-                    on.focused = true;
-                    on.password = f.password;
-                    on.elements.extend(&f.element);
-                } else {
-                    // Nothing says where the keys go. With a password field
-                    // on screen they may well go there.
-                    on.password = matches!(line, Line::Type { .. }) && !seen.table.secure.is_empty();
-                }
-                return Ok(on);
-            }
-        };
-        for (x, y) in points {
-            on.password |= seen.table.password_at(x, y);
-            on.elements.extend(seen.table.at(x, y));
-        }
-        Ok(on)
+        Ok(())
     }
 
     /// A line that goes out as mouse and keyboard events.
-    fn run_raw(&mut self, mode: Mode, target: Target, i: usize, line: &Line) -> Result<&'static str, String> {
+    fn run_raw(&mut self, batch: &Batch, i: usize, line: &Line) -> Result<&'static str, String> {
+        let dry = batch.mode == Mode::DryRun;
         if matches!(line, Line::Release { key } if key == "all") {
-            if mode == Mode::DryRun {
+            if dry {
                 return Ok("dry run");
             }
             self.b.input.release_all()?;
             return Ok("released");
         }
         if line.point().is_some() {
-            let (_, now) = self.find(target.window)?;
-            if now.rect != self.seen[i].rect {
-                return Err("the window moved or changed size since the observation; observe it again".into());
-            }
+            self.same_place(i)?;
         }
         let events = plan::plan(line, &self.seen[i].map)?;
-        if mode == Mode::DryRun {
+        if dry {
             return Ok("dry run");
         }
-        let posted = self.b.input.post(&events, mode, target);
-        if posted.is_err() {
-            // Part of it may have gone out.
-            let _ = self.b.input.let_go();
-        }
-        posted
+        self.b.input.post(&events, batch.mode, batch.target)
     }
 
     /// A line on a numbered element, done without the pointer.
-    fn run_element(
-        &mut self,
-        mode: Mode,
-        target: Target,
-        i: usize,
-        line: &Line,
-        n: u32,
-    ) -> Result<&'static str, String> {
+    fn run_element(&mut self, batch: &Batch, i: usize, line: &Line, n: u32) -> Result<&'static str, String> {
         let seen = &self.seen[i];
-        let el = seen.table.get(n).ok_or("no such element")?.clone();
+        let el = seen.table.get(n).ok_or("stale_target")?.clone();
         let (frame, rect, mut region) = (seen.map.frame, seen.rect, seen.map.region);
         // Read again: the same element has to be in the same place in the
         // window (which itself may have moved).
         let windows = self.b.capture.windows();
         let now = windows
             .iter()
-            .find(|w| w.id == target.window)
+            .find(|w| w.id == batch.target.window)
             .ok_or("the window is closed")?;
         region[0] += now.rect[0] - rect[0];
         region[1] += now.rect[1] - rect[1];
-        let view = privacy::view(target, &windows, self.b.capture.screen()).map_err(|r| r.message())?;
+        let view = privacy::view(batch.target, &windows, self.b.capture.screen()).map_err(|r| r.message())?;
         let view = View { region, ..view };
         let tree = self.b.ax.tree(&view, frame)?;
         let current = Table::build(&tree, &view, frame)
             .elements
             .into_iter()
             .find(|e| same_element(e, &el))
-            .ok_or("the element is gone or has moved; observe the window again")?;
+            .ok_or("stale_target: the element is gone or has moved; observe the window again")?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
             Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
             Line::SetElement { text, .. } => AxAction::Replace(text.clone()),
-            _ => return Err("not an element command".into()),
+            _ => return Err("bad_command: not an element command".into()),
         };
         if !current.enabled && action != AxAction::Focus {
-            return Err("the element is disabled".into());
+            return Err("element_disabled: the element is disabled".into());
         }
-        if mode == Mode::DryRun {
+        if batch.mode == Mode::DryRun {
             return Ok("dry run");
         }
-        self.b.ax.act(&current, &action, mode == Mode::Drive)
+        self.b.ax.act(&current, &action, batch.mode == Mode::Drive)
     }
 
-    /// Keep track of the pointer and the keyboard focus after a line that ran.
-    fn remember(&mut self, target: Target, i: usize, line: &Line) {
-        let to = match line {
-            Line::Drag { x2, y2, .. } => Some((*x2, *y2)),
-            _ => line.point(),
-        };
-        if to.is_some() {
-            self.pointer = to;
+    /// The window once it reacted and stopped changing, or after the longest
+    /// wait.
+    pub fn settled(&mut self, batch: &Batch) -> Result<Observation, String> {
+        let target = batch.target;
+        if batch.mode == Mode::DryRun {
+            return self.capture_once(target);
         }
-        let table = &self.seen[i].table;
-        let (element, password) = match line {
-            Line::Click { x, y, .. } | Line::Double { x, y } => (
-                table.at(*x, *y).first().map(|e| (*e).clone()),
-                table.password_at(*x, *y),
-            ),
-            Line::TypeElement { n, .. } | Line::SetElement { n, .. } | Line::FocusElement { n } => {
-                (table.get(*n).cloned(), false)
-            }
-            // Tab moves the focus somewhere the lines do not say.
-            Line::Press { keys } if keys.iter().any(|k| k == "tab") => {
-                self.focus = None;
-                return;
-            }
-            _ => return,
-        };
-        self.focus = Some(Focus {
-            target,
-            element,
-            password,
-        });
-    }
-
-    /// The window once it stopped changing, or after the longest wait.
-    fn settled(&mut self, target: Target) -> Result<Observation, String> {
+        let before = self.shown.take().filter(|(t, _)| *t == target).map(|(_, jpeg)| jpeg);
         let (min, max) = self.settle;
         let start = Instant::now();
         std::thread::sleep(min);
@@ -579,13 +488,24 @@ impl Engine {
             let Ok(frame) = self.b.capture.grab(&view) else {
                 break;
             };
-            if last.as_ref() == Some(&frame.jpeg) {
+            if last.as_ref() == Some(&frame.jpeg) && before.as_ref() != Some(&frame.jpeg) {
                 break;
             }
             last = Some(frame.jpeg);
             std::thread::sleep(SETTLE_STEP.min(max));
         }
-        self.look(target)
+        self.capture_once(target)
+    }
+
+    /// Let go of every key and button the agent holds, as a stop does: a held
+    /// mouse button goes back to where it went down first.
+    pub fn release_input(&mut self) -> Vec<String> {
+        self.b.input.let_go().unwrap_or_default()
+    }
+
+    /// Keys and buttons the agent holds down now.
+    pub fn held(&self) -> Vec<String> {
+        self.b.input.held()
     }
 
     /// Watch for Esc twice (always) and for the user taking over (drive).
@@ -602,30 +522,37 @@ impl Engine {
         Ok(())
     }
 
-    /// Stop when asked to: from outside, by Esc twice, or because the user
-    /// touched the mouse or keyboard the agent is using.
-    fn check_stop(&mut self, req: &ActRequest) -> Result<(), String> {
-        if req.cancel.load(Ordering::SeqCst) {
-            return Err("stopped".into());
-        }
-        if !self.watching {
-            return Ok(());
-        }
-        // The strongest decision counts: Esc twice over a mouse move.
+    /// Stop when asked to: from outside, by Esc twice, or (while the agent is
+    /// `busy` with the real mouse and keyboard) because the user took them.
+    pub fn poll_user(&mut self, cancel: &AtomicBool, busy: bool) -> Result<(), String> {
         let mut interrupted = false;
-        for e in self.b.user.drain() {
-            match self.arbiter.observe(e, req.mode == Mode::Drive) {
-                Decision::Ignore => {}
-                Decision::Interrupt => interrupted = true,
-                Decision::KillAll => {
-                    return Err("stopped: the user pressed Esc twice; ask them before going on".into());
-                }
+        if self.watching {
+            for e in self.b.user.drain() {
+                interrupted |= self.arbiter.observe(e, busy) == Decision::Interrupt;
             }
         }
+        if cancel.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        // Over a mouse move: Esc twice stops everything until `resume`.
+        if self.arbiter.kill.stopped() {
+            return Err(
+                "stopped: the user pressed Esc twice. Ask them before going on; only when they agree, call resume"
+                    .into(),
+            );
+        }
         if interrupted {
-            return Err("stopped: the user is using the mouse or keyboard".into());
+            return Err("interrupted: the user is using the mouse or keyboard".into());
         }
         Ok(())
+    }
+
+    /// The user agreed to go on after Esc twice.
+    pub fn resume(&mut self) {
+        if self.watching {
+            self.b.user.drain();
+        }
+        self.arbiter.kill.reset();
     }
 
     /// Nothing was asked for a while: stop watching and capturing.
@@ -636,23 +563,12 @@ impl Engine {
         }
         self.b.capture.release();
     }
-
-    /// Let go of everything and forget every observation and permission.
-    pub fn reset(&mut self) {
-        let _ = self.b.input.let_go();
-        self.idle();
-        self.seen.clear();
-        self.focus = None;
-        self.pointer = None;
-        self.drive_allowed.clear();
-        self.host_allowed.clear();
-    }
 }
 
 impl Drop for Engine {
     /// An exit, an error or a panic never leaves a key or button down.
     fn drop(&mut self) {
-        let _ = self.b.input.let_go();
+        self.release_input();
     }
 }
 
@@ -665,48 +581,10 @@ fn parse_all(lines: &[String]) -> Result<Vec<Line>, String> {
     if lines.len() > MAX_LINES {
         return Err(format!("at most {MAX_LINES} commands at a time"));
     }
-    lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| {
-            lines::parse(l).map_err(|e| format!("command {} ({}): {e}; nothing was run", i + 1, quote(l.trim(), 80)))
-        })
-        .collect()
-}
-
-fn permit(approve: &mut Approver, ask: &Ask) -> Result<(), String> {
-    match approve(ask) {
-        Answer::Yes => Ok(()),
-        Answer::No => Err(format!("the user said no ({})", ask.reason)),
-        Answer::Unavailable => Err(format!(
-            "this needs the user's permission ({}), and this client cannot ask them; leave this step to the user",
-            ask.reason
-        )),
-    }
-}
-
-/// The line as the user reads it in a question: `press button "Send"`.
-fn action_text(line: &Line, what: &str) -> String {
-    let on = |verb: &str| match what {
-        "" => format!("{verb} a spot in the window"),
-        what => format!("{verb} {what}"),
+    let parse = |(i, l): (usize, &String)| {
+        lines::parse(l).map_err(|e| format!("command {} ({}): {e}; nothing was run", i + 1, quote(l.trim(), 80)))
     };
-    match line {
-        Line::PressElement { .. } => on("press"),
-        Line::Click { .. } => on("click"),
-        Line::Double { .. } => on("double-click"),
-        Line::Drag { .. } => on("drag to"),
-        Line::TypeElement { text, .. } | Line::Type { text } => format!("{}: {}", on("type into"), shown(text)),
-        Line::SetElement { text, .. } => format!("{}: {}", on("fill in"), shown(text)),
-        Line::Press { keys } => format!("press {}", gate::key_names(keys)),
-        Line::Hold { key } => format!("hold {key}"),
-        Line::Release { key } => format!("release {key}"),
-        _ => on("act on"),
-    }
-}
-
-fn shown(text: &str) -> String {
-    quote(&text.replace('\n', " ⏎ "), 200)
+    lines.iter().enumerate().map(parse).collect()
 }
 
 /// The same element after a fresh read: role, names and place.

@@ -7,7 +7,7 @@ use momodive_core::backend::AxAction;
 use momodive_core::fakes::{self, Fakes, WINDOW, node};
 use momodive_core::privacy::AxNode;
 use momodive_core::safety::{UserEvent, UserEventKind};
-use momodive_core::{ActReport, ActRequest, Answer, Ask, Engine, Mode};
+use momodive_core::{ActReport, ActRequest, Answer, Ask, Engine, Guard, Mode};
 
 fn form() -> Vec<AxNode> {
     vec![AxNode {
@@ -32,6 +32,8 @@ impl Bench {
     fn new(tree: Vec<AxNode>) -> Bench {
         let (mut engine, fakes) = fakes::engine(tree);
         engine.set_settle(Duration::ZERO, Duration::ZERO);
+        engine.real_input = true;
+        engine.gate = Some(Guard::default());
         Bench {
             engine,
             fakes,
@@ -139,6 +141,15 @@ fn a_failed_line_stops_the_batch() {
     assert!(error(&r).contains("no element #99"));
     assert_eq!(b.fakes.0.borrow().acted.len(), 1);
     assert!(r.after.is_ok(), "the caller still sees where things stand");
+}
+
+#[test]
+fn without_the_gate_nothing_asks() {
+    let mut b = Bench::new(form());
+    b.engine.gate = None;
+    b.answer = Answer::No;
+    assert!(b.act(&["press #3", "click 130 110"]).ok());
+    assert!(b.asked.is_empty());
 }
 
 #[test]
@@ -268,21 +279,17 @@ fn a_dialogs_ok_button_asks() {
 }
 
 #[test]
-fn real_input_needs_permission_once_per_app() {
+fn real_input_has_to_be_turned_on() {
     let mut b = Bench::new(form());
-    b.answer = Answer::Unavailable;
+    b.engine.real_input = false;
     let id = b.see();
     let e = b.act_on(id, &["click 60 115"], "", Mode::Drive).unwrap_err();
-    assert!(e.contains("permission"), "{e}");
+    assert!(e.contains("real_input"), "{e}");
     assert_eq!(b.fakes.0.borrow().activated, 0);
 
-    b.answer = Answer::Yes;
-    let r = b.act_on(id, &["click 60 115"], "", Mode::Drive).unwrap();
-    assert!(r.ok());
-    let id = r.after.unwrap().id;
+    b.engine.real_input = true;
     assert!(b.act_on(id, &["click 60 115"], "", Mode::Drive).unwrap().ok());
-    assert_eq!(b.asked.len(), 2, "refused once, allowed once, not asked again");
-    assert_eq!(b.fakes.0.borrow().activated, 2);
+    assert_eq!(b.fakes.0.borrow().activated, 1);
 }
 
 #[test]
@@ -322,31 +329,32 @@ fn user(kind: UserEventKind, t: f64) -> UserEvent {
 #[test]
 fn esc_twice_stops_until_the_user_says_go_on() {
     let mut b = Bench::new(form());
-    b.act(&["press #2"]);
     let esc = UserEventKind::KeyDown { escape: true };
-    b.fakes.0.borrow_mut().user = vec![user(esc, 1.0), user(esc, 1.3)];
+    b.fakes.0.borrow_mut().next_user = vec![user(esc, 1.0), user(esc, 1.3)];
     let r = b.act(&["press #2", "press #2"]);
     assert!(error(&r).contains("Esc twice"));
     assert_eq!(b.fakes.0.borrow().acted.len(), 1);
 
-    b.answer = Answer::No;
     let id = b.see();
     assert!(b.act_on(id, &["press #2"], "", Mode::Background).is_err());
-    b.answer = Answer::Yes;
+    b.engine.resume();
     assert!(b.act(&["press #2"]).ok());
-    assert!(b.act(&["press #2"]).ok());
-    assert_eq!(b.asked.len(), 2, "asked once more, then it goes on");
 }
 
 #[test]
 fn user_input_interrupts_real_input_but_not_background_work() {
     let mut b = Bench::new(form());
-    b.act(&["press #2"]);
-    b.fakes.0.borrow_mut().user = vec![user(UserEventKind::MouseDown, 1.0)];
-    assert!(b.act(&["press #2"]).ok(), "the user works elsewhere");
+    b.fakes.0.borrow_mut().next_user = vec![user(UserEventKind::MouseDown, 1.0)];
+    assert!(b.act(&["press #2", "press #2"]).ok(), "the user works elsewhere");
     b.fakes.0.borrow_mut().user = vec![user(UserEventKind::MouseDown, 2.0)];
     let id = b.see();
     let r = b.act_on(id, &["click 60 115"], "", Mode::Drive).unwrap();
+    assert!(r.ok(), "what the user did before the batch does not count");
+    b.fakes.0.borrow_mut().next_user = vec![user(UserEventKind::MouseDown, 3.0)];
+    let id = b.see();
+    let r = b
+        .act_on(id, &["click 60 115", "click 60 115"], "", Mode::Drive)
+        .unwrap();
     assert!(error(&r).contains("the user is using"));
 }
 
@@ -369,8 +377,9 @@ fn held_input_is_let_go_when_a_batch_fails_or_is_cancelled() {
     assert_eq!(posted[posted.len() - 2..], ["mouse_move 130.2 107.8", "mouse_up left"]);
 
     b.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    let r = b.act(&["press #2"]);
-    assert_eq!(error(&r), "stopped");
+    let id = b.see();
+    let e = b.act_on(id, &["press #2"], "", Mode::Background).unwrap_err();
+    assert_eq!(e, "stopped");
 }
 
 #[test]
@@ -410,7 +419,4 @@ fn only_real_windows_are_listed_and_idling_stops_watching() {
     assert!(b.fakes.0.borrow().watching);
     b.engine.idle();
     assert!(!b.fakes.0.borrow().watching);
-    let id = b.see();
-    b.engine.reset();
-    assert!(b.act_on(id, &["press #2"], "", Mode::Background).is_err());
 }

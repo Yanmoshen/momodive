@@ -17,6 +17,7 @@
 //! with one parsed [`Line`] for both checking and running.
 
 pub mod deny;
+pub mod guard;
 mod pypatterns;
 mod wordlists;
 pub mod words;

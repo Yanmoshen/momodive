@@ -181,7 +181,7 @@ impl UiaAct {
     }
 }
 
-const NO_FOCUS: &str = "focusing a field would bring the window to the front, which background work never does; \
+const NO_FOCUS: &str = "background_focus: focusing a field would bring the window to the front, which background work never does; \
                         use type #N or set #N to write in it, or click X Y";
 
 /// Pick the pattern for an action, without the pointer. `current` is the
@@ -208,17 +208,14 @@ pub fn plan_act(
         AxAction::Press if p.selection_item => UiaAct::Select,
         AxAction::Press if p.expand_collapse => UiaAct::ExpandCollapse,
         AxAction::Press if p.default_action => UiaAct::DefaultAction,
-        AxAction::Press => return Err("the element has no press action; click it at its place in the image".into()),
+        AxAction::Press => return Err("no_press_action: click the element at its place in the image".into()),
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("the field's current text could not be read")?;
             UiaAct::SetValue(format!("{current}{text}"))
         }
         AxAction::Replace(text) if p.value => UiaAct::SetValue(text.clone()),
         AxAction::Insert(_) | AxAction::Replace(_) => {
-            return Err(
-                "the element does not take text directly; click it at its place in the image, then type \"text\""
-                    .into(),
-            );
+            return Err("no_text_input: click the element at its place in the image, then type \"text\"".into());
         }
     })
 }
