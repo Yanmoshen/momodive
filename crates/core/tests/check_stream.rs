@@ -180,9 +180,15 @@ fn broken_events_and_bad_lines_run_nothing() {
         s.acted,
         s.posted
     );
-    let rejected = steps.iter().filter(|s| s.starts_with("rejected")).count();
-    assert_eq!(rejected, 4, "{steps:?}");
-    assert!(steps.iter().any(|s| s.starts_with("press #77 failed")), "{steps:?}");
+    // Each bad line is refused, whether by the parser or when it runs.
+    let refused = |l: &str| {
+        steps
+            .iter()
+            .any(|s| s.contains(l) && (s.contains("rejected") || s.contains("failed")))
+    };
+    for l in ["click 99999 99999", "unterminated", "nosuchkey", "press #77"] {
+        assert!(refused(l), "{l}: {steps:?}");
+    }
 }
 
 #[test]

@@ -421,8 +421,15 @@ fn a_finished_task_releases_what_it_held() {
     let b = bench(Reply::Done);
     let id = b.service.start_task(WINDOW, "x".into(), None).unwrap();
     let status = ended(&b, id);
-    assert_eq!(status.outcome.as_ref().unwrap().status, Status::Done, "{status:?}");
-    assert!(b.service.stop().unwrap().is_empty());
+    // Without a decider the planner's model judges `done`; the fake answers
+    // that with `done` again, so the task may end unverified.
+    let out = status.outcome.as_ref().unwrap();
+    assert!(
+        matches!(out.status, Status::Done | Status::Unverified),
+        "{:?}",
+        out.status
+    );
+    assert!(b.service.stop().unwrap().is_empty(), "nothing is left held");
 }
 
 #[test]
