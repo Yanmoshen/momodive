@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>momodive</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="side" aria-label="主导航">
+    <div class="brand">
+      <img src="logo.png" alt="" width="28" height="28">
+      <span>momodive</span>
+    </div>
+    <div class="nav" role="tablist" aria-orientation="vertical">
+      <button class="nav-item" role="tab" id="tab-task" aria-controls="page-task" data-page="task">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5z"/></svg><span>任务</span>
+      </button>
+      <button class="nav-item" role="tab" id="tab-models" aria-controls="page-models" data-page="models">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5"/></svg><span>模型</span>
+      </button>
+      <button class="nav-item" role="tab" id="tab-connect" aria-controls="page-connect" data-page="connect">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6 M10.5 6.5l1.8-1.8a4 4 0 015.6 5.6l-1.8 1.8 M13.5 17.5l-1.8 1.8a4 4 0 01-5.6-5.6l1.8-1.8"/></svg><span>连接</span>
+      </button>
+      <button class="nav-item" role="tab" id="tab-settings" aria-controls="page-settings" data-page="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6z M19.4 13.5l1.6 1.2-2 3.4-1.9-.7a7 7 0 01-2 1.2L14.8 21h-4l-.3-2.4a7 7 0 01-2-1.2l-1.9.7-2-3.4 1.6-1.2a7 7 0 010-3L4.6 9.3l2-3.4 1.9.7a7 7 0 012-1.2L10.8 3h4l.3 2.4a7 7 0 012 1.2l1.9-.7 2 3.4-1.6 1.2a7 7 0 010 3z"/></svg><span>设置</span>
+      </button>
+    </div>
+    <p class="side-foot">连按两次 <kbd>Esc</kbd> 全部停止</p>
+  </nav>
+
+  <main>
+    <!-- 任务 -->
+    <section class="page" id="page-task" role="tabpanel" aria-labelledby="tab-task" hidden>
+      <header class="page-head">
+        <h1>任务</h1>
+        <p class="sub">选一个窗口，用一句话告诉 momodive 要在里面做什么。</p>
+      </header>
+
+      <div class="banner warn" id="need-model" hidden>
+        <div>
+          <strong>还没设置规划模型</strong>
+          <p>momodive 需要一个能看图的模型来决定怎么操作。先去填好，再回来开始任务。</p>
+        </div>
+        <button class="btn accent" type="button" data-goto="models">去设置模型</button>
+      </div>
+
+      <div class="card">
+        <div class="field">
+          <div class="label-row">
+            <label for="window">目标窗口</label>
+            <button class="btn subtle small" type="button" id="refresh-windows">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 11-2.05-4.95 M19 4v4h-4"/></svg>刷新
+            </button>
+          </div>
+          <select id="window"></select>
+          <p class="hint" id="window-hint" aria-live="polite"></p>
+        </div>
+
+        <div class="field">
+          <label for="task-text">要做什么</label>
+          <textarea id="task-text" rows="3" maxlength="2000" placeholder="例如：在记事本里输入“明天上午十点开会”，然后保存"></textarea>
+        </div>
+
+        <fieldset class="field">
+          <legend>操作方式</legend>
+          <div class="choices">
+            <label class="choice"><input type="radio" name="mode" value="background" checked>
+              <span><strong>后台</strong><small>只操作这个窗口，不占用你的鼠标和键盘（推荐）</small></span></label>
+            <label class="choice" id="drive-choice"><input type="radio" name="mode" value="drive">
+              <span><strong>前台</strong><small id="drive-hint">会接管鼠标和键盘</small></span></label>
+          </div>
+        </fieldset>
+
+        <div class="actions">
+          <button class="btn accent" type="button" id="start">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5z"/></svg>开始
+          </button>
+          <button class="btn danger" type="button" id="stop">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg><span>停止</span>
+          </button>
+          <p class="hint inline">也可以连按两次 <kbd>Esc</kbd> 全部停止</p>
+        </div>
+        <p class="message" id="task-message" role="status" aria-live="polite" hidden></p>
+        <p class="note">本程序和 Codex、Claude Code 是分开运行的：这里的“停止”停不了它们发起的操作，请不要同时使用。连按两次 <kbd>Esc</kbd> 时两边都会停。</p>
+      </div>
+
+      <div class="card progress" id="progress" hidden>
+        <div class="progress-head">
+          <h2>进度</h2>
+          <span class="pill" id="progress-state"></span>
+        </div>
+        <p class="task-line" id="progress-task"></p>
+        <ol class="steps" id="steps" aria-live="polite"></ol>
+        <div class="ending" id="ending" hidden>
+          <p class="ending-title" id="ending-title"></p>
+          <p class="ending-detail" id="ending-detail"></p>
+          <div class="ask" id="ask" hidden>
+            <p class="question" id="question"></p>
+            <label for="answer">你的回答</label>
+            <div class="row">
+              <input type="text" id="answer" maxlength="1000" autocomplete="off">
+              <button class="btn accent" type="button" id="answer-go">回答并继续</button>
+            </div>
+          </div>
+          <div class="row" id="esc-box" hidden>
+            <button class="btn accent" type="button" id="resume">继续使用</button>
+            <p class="hint inline">只有你确认后，momodive 才会再次操作。</p>
+          </div>
+          <details class="raw" id="ending-raw" hidden>
+            <summary>详细信息</summary>
+            <pre id="ending-raw-text"></pre>
+          </details>
+          <figure class="shot" id="shot" hidden>
+            <img id="shot-img" alt="任务结束时目标窗口的截图">
+            <figcaption>结束时的窗口</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- 模型 -->
+    <section class="page" id="page-models" role="tabpanel" aria-labelledby="tab-models" hidden>
+      <header class="page-head">
+        <h1>模型</h1>
+        <p class="sub">填任意一个兼容 OpenAI 格式的模型服务：服务地址、密钥和模型名可以在服务商的网站上找到。</p>
+      </header>
+      <div class="banner warn" id="models-problem" hidden><p></p></div>
+      <div class="banner info" id="models-env" hidden><p></p></div>
+
+      <div class="card" id="planner-card">
+        <h2>规划模型 <span class="tag">必填</span></h2>
+        <p class="desc">看窗口截图，决定下一步怎么点、怎么输入。必须是能看图的模型。</p>
+        <div class="role" data-role="planner"></div>
+      </div>
+
+      <div class="card" id="decider-card">
+        <h2>决策模型 <span class="tag quiet">可选</span></h2>
+        <p class="desc">规划模型说“做完了”时，再看一眼截图，确认是不是真的完成了。</p>
+        <fieldset class="field">
+          <legend class="sr-only">决策模型用哪个</legend>
+          <div class="choices">
+            <label class="choice"><input type="radio" name="decider-mode" value="same">
+              <span><strong>和规划模型一样</strong><small>用同一个服务和模型</small></span></label>
+            <label class="choice"><input type="radio" name="decider-mode" value="own">
+              <span><strong>另填一个</strong><small>用别的服务或模型</small></span></label>
+            <label class="choice"><input type="radio" name="decider-mode" value="none">
+              <span><strong>不用</strong><small>以规划模型的判断为准</small></span></label>
+          </div>
+        </fieldset>
+        <div class="role" data-role="decider" hidden></div>
+      </div>
+
+      <div class="savebar">
+        <button class="btn accent" type="button" id="save-models">保存</button>
+        <p class="message" id="models-message" role="status" aria-live="polite" hidden></p>
+      </div>
+      <p class="note" id="models-path"></p>
+    </section>
+
+    <!-- 连接 -->
+    <section class="page" id="page-connect" role="tabpanel" aria-labelledby="tab-connect" hidden>
+      <header class="page-head">
+        <h1>连接</h1>
+        <p class="sub">接上以后，可以在 Codex 或 Claude Code 里直接让它们看屏幕、操作 Windows 软件。</p>
+      </header>
+      <div class="conn-list" id="conn-list"></div>
+      <div class="actions">
+        <button class="btn" type="button" id="refresh-conn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 11-2.05-4.95 M19 4v4h-4"/></svg>重新检查
+        </button>
+      </div>
+      <p class="message" id="conn-message" role="status" aria-live="polite" hidden></p>
+      <p class="note">接上和断开用的是它们自己的命令，只对当前 Windows 用户生效，不会改动它们别的设置。改完后，请重新打开 Codex 或 Claude Code。</p>
+    </section>
+
+    <!-- 设置 -->
+    <section class="page" id="page-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <header class="page-head">
+        <h1>设置</h1>
+      </header>
+      <div class="card">
+        <div class="toggle-row">
+          <div>
+            <h2 id="real-input-label">前台模式</h2>
+            <p class="desc" id="real-input-desc">允许 momodive 用你真实的鼠标和键盘操作。默认关闭：关闭时它只在后台操作目标窗口，你可以照常用电脑。</p>
+          </div>
+          <button class="switch" type="button" role="switch" id="real-input" aria-checked="false" aria-labelledby="real-input-label" aria-describedby="real-input-desc"><span></span></button>
+        </div>
+        <p class="message" id="settings-message" role="status" aria-live="polite" hidden></p>
+      </div>
+      <div class="card">
+        <h2>急停</h2>
+        <p class="desc">任何时候连按两次 <kbd>Esc</kbd>，momodive 会立刻停下所有操作，并松开它按住的键。不论操作是本程序发起的，还是 Codex、Claude Code 发起的，都会停。停下后，要你确认才会继续。</p>
+      </div>
+      <div class="card">
+        <h2>关于</h2>
+        <p class="desc" id="about"></p>
+        <p class="desc" id="about-path"></p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+  <h2 id="confirm-title">打开前台模式？</h2>
+  <div id="confirm-body">
+    <p>打开后，momodive 会接管你的鼠标和键盘。它操作时请不要动鼠标键盘。</p>
+    <p><strong>这是早期版本：它不会拦截危险操作</strong>，比如删除文件、付款、发送消息。请只交给它你放心的任务。</p>
+    <p>任何时候连按两次 <kbd>Esc</kbd> 都能全部停止。</p>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn" type="button" id="confirm-no">取消</button>
+    <button class="btn danger-solid" type="button" id="confirm-yes">我明白，打开</button>
+  </div>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

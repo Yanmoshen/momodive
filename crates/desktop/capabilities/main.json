@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "What the app's own page may call: its own commands, nothing of Tauri's.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-overview",
+    "allow-load-models",
+    "allow-save-models",
+    "allow-list-models",
+    "allow-test-model",
+    "allow-set-real-input",
+    "allow-connections",
+    "allow-set-connection",
+    "allow-windows",
+    "allow-start-task",
+    "allow-task",
+    "allow-last-task",
+    "allow-stop",
+    "allow-resume"
+  ]
+}
