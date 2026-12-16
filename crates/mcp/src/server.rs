@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use momodive_core::brain::Status;
 use momodive_core::engine::{ActReport, Observation};
 use momodive_core::model::decide::Question;
 use momodive_core::model::{Space, base64};
@@ -300,11 +301,19 @@ impl Server {
             lines.extend(steps(task));
             return text(&lines.join("\n"));
         };
-        if !out.summary.is_empty() {
-            lines.push(format!("it says: {}", out.summary));
-        }
-        if let Some(why) = &out.error {
-            lines.push(format!("because: {why}"));
+        match out.status {
+            Status::Done | Status::Asked if !out.summary.is_empty() => {
+                lines.push(format!("it says: {}", out.summary));
+            }
+            Status::Done | Status::Asked => {}
+            // A stop names its cause in the message; a failed line is in the error.
+            Status::Stopped => {
+                lines.push(out.message());
+                if let Some(why) = &out.error {
+                    lines.push(format!("because: {why}"));
+                }
+            }
+            _ => lines.push(out.note()),
         }
         if let Some(p) = out.verified {
             lines.push(format!("the decider gives it {:.0}% to be done", p * 100.0));

@@ -413,6 +413,7 @@ impl Drop for Running {
             verified: None,
             turns: 0,
             commands: 0,
+            failed_model: String::new(),
             after: None,
         });
     }
