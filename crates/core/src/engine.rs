@@ -589,11 +589,20 @@ impl Engine {
     /// Stop when asked to: from outside, by Esc twice, or (while the agent is
     /// `busy` with the real mouse and keyboard) because the user took them.
     pub fn poll_user(&mut self, cancel: &AtomicBool, busy: bool) -> Result<(), String> {
-        let mut interrupted = false;
+        let (mut interrupted, mut killed) = (false, false);
         if self.watching {
             for e in self.b.user.drain() {
-                interrupted |= self.arbiter.observe(e, busy) == Decision::Interrupt;
+                match self.arbiter.observe(e, busy) {
+                    Decision::Interrupt => interrupted = true,
+                    Decision::KillAll => killed = true,
+                    Decision::Ignore => {}
+                }
             }
+        }
+        // As Freefall's `on_user_event`: let go at once, whether or not a
+        // batch is running to notice.
+        if interrupted || killed {
+            self.release_input();
         }
         if cancel.load(Ordering::SeqCst) {
             return Err("stopped".into());

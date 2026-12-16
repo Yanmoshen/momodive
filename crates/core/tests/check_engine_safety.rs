@@ -138,7 +138,6 @@ fn esc_once_does_not_stop_background_work() {
 }
 
 #[test]
-#[ignore = "bug: Esc twice seen between batches refuses the next batch but leaves the keys the agent holds down"]
 fn esc_twice_between_batches_lets_go_of_what_the_agent_holds() {
     let (mut engine, f) = bench();
     let cancel = AtomicBool::new(false);
