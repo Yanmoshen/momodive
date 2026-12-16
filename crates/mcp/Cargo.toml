@@ -12,3 +12,5 @@ momodive-core.workspace = true
 momodive-windows.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rmcp.workspace = true
+tokio.workspace = true

@@ -1,12 +1,18 @@
 //! What Codex and Claude Code read: the instructions and the tools. Claude
 //! Code cuts each of these texts at 2 KB, so none is longer.
+//!
+//! Names and arguments are Freefall's. Added, because momodive works on one
+//! window and has no app of its own to choose it in: `list_windows`, the
+//! `window` argument, `restore_window`, `zoom` and `resume`. Left out: the
+//! pointer model, and choosing a model in the call (the user sets them up).
 
+use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde_json::{Value, json};
 
 pub const INSTRUCTIONS: &str = r##"momodive lets you see and operate Windows apps, one window at a time. It works in the background: the user keeps their own mouse and keyboard.
 
 Two ways to work:
-- Step by step, you plan: list_windows, observe a window, then act with command lines written against that observation. act returns the next observation.
+- Step by step, you plan: list_windows, observe a window, then act with command lines. act returns what the window looks like afterwards.
 - Hand over a whole task: run_task, then task_status until it ends. momodive's own planner model does it. The user has to set that model up first.
 
 Rules:
@@ -16,7 +22,7 @@ Rules:
 - Do not operate the window marked "runs this agent".
 - If a result says the user pressed Esc twice, stop and ask them. Call resume only when they agree."##;
 
-const ACT: &str = r##"Run command lines in a window, in order. They are written against one observation, the latest of that window. The first line that fails stops the rest. Returns what each line did and the window afterwards as a new observation: write the next lines against that one.
+const ACT: &str = r##"Run command lines in order, in the current mode, in the window last observed. Write them against the newest observation, from observe or from the last act. The first line that fails stops the rest. Returns what each line did and a new observation.
 
 Elements (#N from the observation's list; prefer these):
 press #N              button, link, checkbox, tab, menu item
@@ -43,22 +49,11 @@ const _: () = assert!(INSTRUCTIONS.len() < 2048 && ACT.len() < 2048);
 pub const WAIT_DEFAULT: u64 = 30;
 pub const WAIT_MAX: u64 = 50;
 
-pub fn exists(name: &str) -> bool {
-    list().as_array().is_some_and(|l| l.iter().any(|t| t["name"] == name))
-}
-
-pub fn list() -> Value {
-    let window = json!({"type": "integer", "description": "Window id from list_windows"});
-    let observation = json!({"type": "integer", "description": "Observation id"});
-    let mode = json!({
-        "type": "string",
-        "enum": ["background", "drive", "dry-run"],
-        "default": "background",
-        "description": "background: the window only. drive: the user's real mouse and keyboard, only if they turned \
-                        that on in momodive's settings. dry-run: checks the lines and runs nothing."
-    });
-    let pixel = |what: &str| json!({"type": "integer", "minimum": 0, "description": what});
-    json!([
+pub fn list() -> Vec<Tool> {
+    let window = |what: &str| json!({"type": "integer", "description": what});
+    let mode = |what: &str| json!({"type": "string", "enum": ["background", "drive", "dry-run"], "description": what});
+    let pixels = |what: &str| json!({"type": "integer", "minimum": 0, "description": what});
+    vec![
         tool(
             "list_windows",
             "List the open windows, topmost first: id, app, title.",
@@ -68,38 +63,16 @@ pub fn list() -> Value {
         ),
         tool(
             "observe",
-            "Look at a window, also when other windows cover it. Returns an observation: its id, a screenshot, and \
-             the window's elements as #N with their centre in pixels of the image.",
-            json!({"window": window}),
-            &["window"],
+            "Look at a window, also when other windows cover it. Returns a screenshot and the window's elements as \
+             #N, with their centre in pixels of the image. It becomes the window act works in.",
+            json!({"window": window("Window id from list_windows. Without it: the last one")}),
+            &[],
             READ,
-        ),
-        tool(
-            "zoom",
-            "A part of an observed window at full resolution, to read small text. Coordinates for act \
-             stay those of the observation.",
-            json!({
-                "observation": observation,
-                "x": pixel("Left edge, in pixels of the observation's image"),
-                "y": pixel("Top edge"),
-                "width": pixel("Width"),
-                "height": pixel("Height"),
-            }),
-            &["observation", "x", "y", "width", "height"],
-            READ,
-        ),
-        tool(
-            "restore_window",
-            "Show a minimized window without bringing it to the front, so that it can be observed.",
-            json!({"window": window}),
-            &["window"],
-            CONTROL,
         ),
         tool(
             "act",
             ACT,
             json!({
-                "observation": observation,
                 "lines": {
                     "type": "array",
                     "items": {"type": "string"},
@@ -107,10 +80,29 @@ pub fn list() -> Value {
                     "maxItems": momodive_core::engine::MAX_LINES,
                     "description": "Command lines, one action each",
                 },
-                "mode": mode,
             }),
-            &["observation", "lines"],
+            &["lines"],
             ACTS,
+        ),
+        tool(
+            "zoom",
+            "A part of the window last observed at full resolution, to read small text. Coordinates for act stay \
+             those of the observation.",
+            json!({
+                "x": pixels("Left edge, in pixels of the observation's image"),
+                "y": pixels("Top edge"),
+                "width": pixels("Width"),
+                "height": pixels("Height"),
+            }),
+            &["x", "y", "width", "height"],
+            READ,
+        ),
+        tool(
+            "restore_window",
+            "Show a minimized window without bringing it to the front, so that it can be observed.",
+            json!({"window": window("Window id from list_windows")}),
+            &["window"],
+            CONTROL,
         ),
         tool(
             "run_task",
@@ -118,11 +110,11 @@ pub fn list() -> Value {
              Returns a task id at once; then call task_status. One task at a time, two minutes at most. The \
              window's screenshots and text go to the model the user set up. Without one, use observe and act.",
             json!({
-                "window": window,
-                "task": {"type": "string", "minLength": 1, "description": "What to do, with every detail it needs"},
-                "mode": mode,
+                "text": {"type": "string", "minLength": 1, "description": "The task, with every detail it needs"},
+                "window": window("Window id from list_windows. Without it: the last one observed"),
+                "mode": mode("For this task only. Without it: the current mode, see set_mode"),
             }),
-            &["window", "task"],
+            &["text"],
             ACTS,
         ),
         tool(
@@ -144,10 +136,52 @@ pub fn list() -> Value {
             READ,
         ),
         tool(
+            "tasks",
+            "List the latest tasks and how each stands.",
+            json!({}),
+            &[],
+            READ,
+        ),
+        tool(
+            "decide",
+            "Ask questions about the window last observed, as it looks now, without acting. Answered by the decider \
+             model the user set up, or by the planner model. Kinds: predicate (how likely the answer is yes), \
+             choice (one of options), score (0 to levels minus 1).",
+            json!({
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "Names the answer; no two alike"},
+                            "kind": {"type": "string", "enum": ["predicate", "choice", "score"]},
+                            "instructions": {"type": "string", "description": "The question"},
+                            "options": {"type": "array", "items": {"type": "string"}, "description": "For a choice: two or more"},
+                            "levels": {"type": "integer", "minimum": 2, "maximum": 10, "description": "For a score. Default 5"},
+                        },
+                        "required": ["name", "kind", "instructions"],
+                        "additionalProperties": false,
+                    },
+                },
+            }),
+            &["questions"],
+            ASKS,
+        ),
+        tool(
             "stop",
             "Stop the running task and every act at once, and let go of held keys and buttons.",
             json!({}),
             &[],
+            CONTROL,
+        ),
+        tool(
+            "set_mode",
+            "Choose how act and run_task work from now on. background (the default): in the window only. drive: with \
+             the user's real mouse and keyboard, only if they turned that on in momodive's settings. dry-run: lines \
+             are checked and nothing is run.",
+            json!({"mode": mode("The mode")}),
+            &["mode"],
             CONTROL,
         ),
         tool(
@@ -157,30 +191,28 @@ pub fn list() -> Value {
             &[],
             CONTROL,
         ),
-    ])
+    ]
 }
 
 /// What a client may tell its user: read only, destructive, open world.
 type Hints = [bool; 3];
 const READ: Hints = [true, false, false];
+/// Sends a screenshot to the user's model.
+const ASKS: Hints = [true, false, true];
 const CONTROL: Hints = [false, false, false];
 /// In an app anything can happen, also beyond this computer.
 const ACTS: Hints = [false, true, true];
 
-fn tool(name: &str, description: &str, properties: Value, required: &[&str], hints: Hints) -> Value {
-    json!({
-        "name": name,
-        "description": description,
-        "inputSchema": {
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false,
-        },
-        "annotations": {
-            "readOnlyHint": hints[0],
-            "destructiveHint": hints[1],
-            "openWorldHint": hints[2],
-        },
-    })
+fn tool(name: &'static str, description: &'static str, properties: Value, required: &[&str], hints: Hints) -> Tool {
+    let mut schema = JsonObject::new();
+    schema.insert("type".into(), json!("object"));
+    schema.insert("properties".into(), properties);
+    schema.insert("required".into(), json!(required));
+    schema.insert("additionalProperties".into(), json!(false));
+    Tool::new(name, description, schema).with_annotations(
+        ToolAnnotations::new()
+            .read_only(hints[0])
+            .destructive(hints[1])
+            .open_world(hints[2]),
+    )
 }

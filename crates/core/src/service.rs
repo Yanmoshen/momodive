@@ -19,6 +19,7 @@ use crate::engine::{ActReport, ActRequest, Engine, Observation, REAL_INPUT_OFF};
 use crate::gate::guard::Answer;
 use crate::model::Http;
 use crate::model::config::Config;
+use crate::model::decide::{Answer as Decision, Question};
 use crate::privacy::WindowInfo;
 use crate::types::Mode;
 use crate::worker::Worker;
@@ -161,6 +162,22 @@ impl Service {
         });
         lock(&self.0.active).retain(|f| !Arc::ptr_eq(f, cancel));
         report
+    }
+
+    /// Ask the decider model about a window as it looks now, without acting.
+    pub fn decide(&self, window: i64, questions: &[Question]) -> Result<Vec<Decision>, String> {
+        let decider = brain::decider(&Config::load()?, &self.0.http)?;
+        let frame = self.on_engine(move |engine| engine.frame(window))?;
+        decider.decide(questions, "", vec![frame.jpeg], None)
+    }
+
+    /// Whether the user allowed real mouse and keyboard input; the error says
+    /// why not.
+    pub fn check_mode(&self, mode: Mode) -> Result<(), String> {
+        if mode == Mode::Drive && !Config::load()?.real_input() {
+            return Err(REAL_INPUT_OFF.into());
+        }
+        Ok(())
     }
 
     /// Hand a whole task in one window to the planner model and return its id

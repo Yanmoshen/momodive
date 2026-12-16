@@ -19,12 +19,15 @@ momodive is an MCP server, in Rust, that lets Codex and Claude Code see and oper
 |---|---|
 | `list_windows` | 列出打开的窗口 |
 | `observe` | 看一个窗口：截图和界面元素列表，窗口被挡住也可以 |
+| `act` | 在刚看过的窗口里执行命令，例如 `press #3`、`set #5 "文字"`、`click 400 300`，然后返回新的截图 |
 | `zoom` | 用原始分辨率看窗口的一部分 |
 | `restore_window` | 显示最小化的窗口，但不放到最前面 |
-| `act` | 在窗口里执行命令，例如 `press #3`、`set #5 "文字"`、`click 400 300`，然后返回新的截图 |
 | `run_task` | 把整个任务交给内置规划，马上返回任务编号 |
-| `task_status` | 等任务结束并看结果 |
+| `task_status` | 等一个任务结束并看结果 |
+| `tasks` | 列出最近的任务 |
+| `decide` | 就当前画面向模型提问：是不是、选哪个、打几分，不操作 |
 | `stop` | 停止所有正在做的事，松开按住的键 |
+| `set_mode` | 切换后台、前台（真实鼠标键盘）和演练模式 |
 | `resume` | 你连按两次 Esc 停止后，同意继续时用 |
 
 默认在后台操作，不动你的鼠标和键盘。后台模式用不了 Ctrl、Alt、Shift、Win 组合键。操作过程中连按两次 Esc 会停止。
@@ -48,7 +51,7 @@ codex mcp add momodive -- "$PWD\target\release\momodive.exe"
 
 ## 设置
 
-只有 `run_task` 需要设置模型。把 [config.example.json](config.example.json) 复制到 `%APPDATA%\momodive\config.json`，再改成你的模型。设置在下一次调用时生效，不用重启。
+只有 `run_task` 和 `decide` 需要设置模型。把 [config.example.json](config.example.json) 复制到 `%APPDATA%\momodive\config.json`，再改成你的模型。设置在下一次调用时生效，不用重启。
 
 | 名称 | 含义 |
 |---|---|

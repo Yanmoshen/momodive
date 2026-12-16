@@ -283,6 +283,15 @@ impl Engine {
         Ok(observation)
     }
 
+    /// The window as it looks now, without a new observation: the last one
+    /// stays the one to act on.
+    pub fn frame(&mut self, window: i64) -> Result<Frame, String> {
+        let (target, _) = self.find(window)?;
+        let windows = self.b.capture.windows();
+        let view = privacy::view(target, &windows, self.b.capture.screen()).map_err(|r| r.message())?;
+        self.grab(&view)
+    }
+
     /// A part of an observation at full resolution: `[x, y, w, h]` in pixels
     /// of its image. For reading only; coordinates stay those of the
     /// observation.
@@ -568,12 +577,12 @@ impl Engine {
         if mode == Mode::DryRun || self.watching {
             return Ok(());
         }
-        match self.b.user.start() {
-            Ok(()) => self.watching = true,
-            // Without it the user could not stop real input.
-            Err(e) if mode == Mode::Drive => return Err(format!("real input needs the Esc monitor: {e}")),
-            Err(_) => {}
-        }
+        // As in Freefall's client: what cannot be stopped does not run.
+        self.b
+            .user
+            .start()
+            .map_err(|e| format!("the Esc monitor cannot start, and without this stop nothing is run: {e}"))?;
+        self.watching = true;
         Ok(())
     }
 

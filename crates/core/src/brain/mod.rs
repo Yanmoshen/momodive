@@ -22,7 +22,7 @@ use crate::engine::{Batch, Engine, Observation};
 use crate::gate::guard::{Answer, Ask};
 use crate::lines::Line;
 use crate::model::config::{Config, Role};
-use crate::model::decide::{Decider, STEP_DONE};
+use crate::model::decide::{self, Decider};
 use crate::model::openai_compatible::OpenAiCompatible;
 use crate::model::{Http, Message, Provider, Request, Space};
 use crate::types::Mode;
@@ -55,10 +55,7 @@ pub struct Models {
 
 impl Models {
     pub fn new(config: &Config, http: &Arc<dyn Http>) -> Result<Models, String> {
-        let planner = config.model(Role::Planner)?.ok_or(
-            "no planner model is set. Set MOMODIVE_PLANNER_BASE_URL, MOMODIVE_PLANNER_MODEL and \
-             MOMODIVE_PLANNER_API_KEY, or write them in momodive's settings file",
-        )?;
+        let planner = config.model(Role::Planner)?.ok_or_else(no_planner)?;
         let decider = config.model(Role::Decider)?;
         Ok(Models {
             max_tokens: planner.max_tokens,
@@ -66,6 +63,32 @@ impl Models {
             decider: decider.map(|d| Decider::new(Arc::new(OpenAiCompatible::new(d, http.clone())))),
         })
     }
+}
+
+/// The model that answers questions: the decider, or the planner when the user
+/// has not set one.
+pub fn decider(config: &Config, http: &Arc<dyn Http>) -> Result<Decider, String> {
+    let model = match config.model(Role::Decider)? {
+        Some(model) => model,
+        None => config.model(Role::Planner)?.ok_or_else(no_planner)?,
+    };
+    Ok(Decider::new(Arc::new(OpenAiCompatible::new(model, http.clone()))))
+}
+
+/// Says where to set the model. The person reads this, so it is in Chinese
+/// first, like the desktop app it points to.
+fn no_planner() -> String {
+    let file = match Config::path() {
+        Some(p) if p.exists() => p.display().to_string(),
+        Some(p) => format!("{}（现在还没有这个文件，新建后会用它）", p.display()),
+        None => "用环境变量 MOMODIVE_CONFIG 指定".into(),
+    };
+    format!(
+        "还没有设置规划模型。请打开 momodive 桌面程序，在左侧点“模型”，填写服务地址、密钥和模型名。\
+         也可以直接编辑设置文件：{file}。\n\
+         No planner model is set. Set it on the models page of the desktop app or in that file, or set \
+         MOMODIVE_PLANNER_BASE_URL, MOMODIVE_PLANNER_MODEL and MOMODIVE_PLANNER_API_KEY"
+    )
 }
 
 pub struct Task<'a> {
@@ -624,7 +647,7 @@ impl Brain<'_> {
         let image = seen.jpeg.clone();
         let (send, verdict) = channel();
         std::thread::spawn(move || {
-            let _ = send.send(decider.decide(&STEP_DONE, &text, vec![image]));
+            let _ = send.send(decider.probability(decide::step_done(), &text, vec![image]));
         });
         Some(verdict)
     }
